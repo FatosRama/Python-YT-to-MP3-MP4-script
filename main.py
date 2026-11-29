@@ -28,6 +28,9 @@ TT_ACCENT_HOVER = "#7DF9F5"
 FONT = "Segoe UI"
 
 AUDIO_FORMATS = ["MP3", "M4A", "WAV", "FLAC", "Opus"]
+LOSSLESS_FORMATS = {"WAV", "FLAC"}
+AUDIO_QUALITIES = ["320 kbps", "256 kbps", "192 kbps", "128 kbps"]
+VIDEO_QUALITIES = ["Best", "2160p", "1440p", "1080p", "720p", "480p", "360p"]
 
 
 class HoverButton(tk.Button):
@@ -61,6 +64,8 @@ class ConverterTab(tk.Frame):
 
         self.media = tk.StringVar(value="audio")
         self.audio_format = tk.StringVar(value="MP3")
+        self.audio_quality = tk.StringVar(value="192 kbps")
+        self.video_quality = tk.StringVar(value="Best")
         self.options_open = False
         self.downloading = False
         self.last_folder = None
@@ -151,8 +156,18 @@ class ConverterTab(tk.Frame):
         row = tk.Frame(panel, bg=SURFACE)
         row.pack(fill="x", padx=16, pady=14)
         col = self.option_column(row, "AUDIO FORMAT")
-        self.make_dropdown(col, self.audio_format, AUDIO_FORMATS, bg=SURFACE_HOVER,
-                           command=self.update_toggle_labels).pack(anchor="w", pady=(6, 0))
+        self.make_dropdown(col, self.audio_format, AUDIO_FORMATS, bg=SURFACE_HOVER).pack(anchor="w", pady=(6, 0))
+        col = self.option_column(row, "AUDIO QUALITY")
+        self.audio_quality_dropdown = self.make_dropdown(col, self.audio_quality, AUDIO_QUALITIES,
+                                                         bg=SURFACE_HOVER)
+        self.audio_quality_dropdown.pack(anchor="w", pady=(6, 0))
+        col = self.option_column(row, "VIDEO QUALITY")
+        self.make_dropdown(col, self.video_quality, VIDEO_QUALITIES, bg=SURFACE_HOVER).pack(anchor="w", pady=(6, 0))
+
+        # Keep the toggle labels in sync with the chosen format and quality
+        for variable in (self.audio_format, self.video_quality):
+            variable.trace_add("write", lambda *_: self.update_toggle_labels())
+        self.update_toggle_labels()
 
     def option_column(self, row, text):
         col = tk.Frame(row, bg=row["bg"])
@@ -176,7 +191,7 @@ class ConverterTab(tk.Frame):
         entry.bind("<FocusOut>", lambda e: border.config(bg=SURFACE_HOVER))
         return entry
 
-    def make_dropdown(self, parent, variable, values, width=12, bg=SURFACE, size=10, pady=8, command=None):
+    def make_dropdown(self, parent, variable, values, width=12, bg=SURFACE, size=10, pady=8):
         button = tk.Menubutton(parent, bg=bg, fg=TEXT,
                                activebackground=SURFACE_RAISED if bg == SURFACE_HOVER else SURFACE_HOVER,
                                activeforeground=TEXT, disabledforeground=MUTED, relief="flat", bd=0,
@@ -184,7 +199,7 @@ class ConverterTab(tk.Frame):
         menu = tk.Menu(button, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=self.accent,
                        activeforeground=self.accent_fg, bd=0, font=(FONT, 10))
         for value in values:
-            menu.add_radiobutton(label=value, variable=variable, value=value, command=command)
+            menu.add_radiobutton(label=value, variable=variable, value=value)
         button.config(menu=menu)
         # Show the current value with a dropdown arrow (the native indicator looks out of place)
         show_value = lambda *_: button.config(text=f"{variable.get()}  ▾")
@@ -204,7 +219,12 @@ class ConverterTab(tk.Frame):
 
     def update_toggle_labels(self):
         self.audio_button.config(text=f"♪  {self.audio_format.get()}  ·  Audio")
-        self.video_button.config(text="▶  MP4  ·  Video")
+        quality = self.video_quality.get()
+        self.video_button.config(text=f"▶  MP4  ·  {'Video' if quality == 'Best' else quality}")
+        # Bitrate doesn't apply to lossless formats
+        if hasattr(self, "audio_quality_dropdown"):
+            lossless = self.audio_format.get() in LOSSLESS_FORMATS
+            self.audio_quality_dropdown.config(state="disabled" if lossless else "normal")
 
     def output_name(self):
         return self.audio_format.get() if self.media.get() == "audio" else "MP4"
@@ -288,12 +308,16 @@ class ConverterTab(tk.Frame):
             ydl_opts['postprocessors'] = [{
                 'key': 'FFmpegExtractAudio',
                 'preferredcodec': self.audio_format.get().lower(),
-                'preferredquality': '192',
+                'preferredquality': self.audio_quality.get().split()[0],
             }]
         else:
             ydl_opts['format'] = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]'
             ydl_opts['merge_output_format'] = 'mp4'
             ydl_opts['nocheckcertificate'] = True
+            # Pick the highest resolution up to the chosen one, preferring H.264 because it plays
+            # everywhere (YouTube otherwise picks AV1, which some players can't open)
+            quality = self.video_quality.get()
+            ydl_opts['format_sort'] = ['res' if quality == "Best" else f'res:{quality[:-1]}', 'vcodec:h264']
         ydl_opts.update(self.extra_ydl_options(folder_path))
         return ydl_opts
 
