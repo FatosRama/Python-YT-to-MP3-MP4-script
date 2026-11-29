@@ -1,4 +1,5 @@
 import ctypes
+import ctypes.wintypes
 import os
 import threading
 import tkinter as tk
@@ -12,6 +13,7 @@ from yt_dlp import YoutubeDL
 BG = "#0B1F24"
 SURFACE = "#0D2A30"
 SURFACE_HOVER = "#12404A"
+SURFACE_RAISED = "#185463"
 ACCENT = "#2EA9BF"
 ACCENT_HOVER = "#3CC3DA"
 TEXT = "#E6F4F7"
@@ -24,6 +26,8 @@ TT_ACCENT = "#25F4EE"
 TT_ACCENT_HOVER = "#7DF9F5"
 
 FONT = "Segoe UI"
+
+AUDIO_FORMATS = ["MP3", "M4A", "WAV", "FLAC", "Opus"]
 
 
 class HoverButton(tk.Button):
@@ -44,7 +48,7 @@ class HoverButton(tk.Button):
 
 
 class ConverterTab(tk.Frame):
-    """One converter page: format picker, URL, save folder, download button and progress."""
+    """One converter page: format picker, URL, save folder, options, download button and progress."""
 
     url_label = "URL"
 
@@ -55,7 +59,9 @@ class ConverterTab(tk.Frame):
         self.accent_hover = accent_hover
         self.accent_fg = accent_fg
 
-        self.format = tk.StringVar(value="MP3")
+        self.media = tk.StringVar(value="audio")
+        self.audio_format = tk.StringVar(value="MP3")
+        self.options_open = False
         self.downloading = False
         self.last_folder = None
 
@@ -76,7 +82,7 @@ class ConverterTab(tk.Frame):
         tk.Label(body, text="Paste a link, pick a format, and hit download.", bg=BG, fg=MUTED,
                  font=(FONT, 10)).pack(anchor="w", pady=(2, 22))
 
-        # Format toggle
+        # Audio/video toggle
         format_row = tk.Frame(body, bg=BG)
         format_row.pack(fill="x", pady=(0, 20))
         format_col = tk.Frame(format_row, bg=BG)
@@ -84,13 +90,13 @@ class ConverterTab(tk.Frame):
         self.section_label(format_col, "FORMAT")
         toggle = tk.Frame(format_col, bg=SURFACE)
         toggle.pack(anchor="w", pady=(6, 0))
-        self.mp3_button = HoverButton(toggle, text="♪  MP3  ·  Audio", font=(FONT, 11, "bold"),
-                                      width=16, pady=8, command=lambda: self.select_format("MP3"))
-        self.mp3_button.pack(side="left", padx=3, pady=3)
-        self.mp4_button = HoverButton(toggle, text="▶  MP4  ·  Video", font=(FONT, 11, "bold"),
-                                      width=16, pady=8, command=lambda: self.select_format("MP4"))
-        self.mp4_button.pack(side="left", padx=(0, 3), pady=3)
-        self.select_format("MP3")
+        self.audio_button = HoverButton(toggle, font=(FONT, 11, "bold"), width=16, pady=8,
+                                        command=lambda: self.select_media("audio"))
+        self.audio_button.pack(side="left", padx=3, pady=3)
+        self.video_button = HoverButton(toggle, font=(FONT, 11, "bold"), width=16, pady=8,
+                                        command=lambda: self.select_media("video"))
+        self.video_button.pack(side="left", padx=(0, 3), pady=3)
+        self.select_media("audio")
         self.build_extra_options(format_row)
 
         # URL input
@@ -104,13 +110,21 @@ class ConverterTab(tk.Frame):
         # Folder input
         self.section_label(body, "SAVE TO")
         folder_row = tk.Frame(body, bg=BG)
-        folder_row.pack(fill="x", pady=(6, 24))
+        folder_row.pack(fill="x", pady=(6, 10))
         self.folder_path_entry = self.make_entry(folder_row)
         HoverButton(folder_row, text="Browse", font=(FONT, 10, "bold"), width=9, fg=self.accent,
                     command=self.browse_folder).pack(side="left", fill="y", padx=(8, 0))
         default_folder = os.path.join(os.path.expanduser("~"), "Downloads")
         if os.path.isdir(default_folder):
             self.folder_path_entry.insert(0, default_folder)
+
+        # Extra settings stay hidden until "More options" is clicked, to keep the main screen simple
+        self.options_button = HoverButton(body, text="⚙  More options  ▾", bg=BG, hover_bg=SURFACE,
+                                          fg=MUTED, font=(FONT, 10, "bold"), padx=6, pady=4,
+                                          command=self.toggle_options)
+        self.options_button.pack(anchor="w", pady=(0, 12))
+        self.options_panel = tk.Frame(body, bg=SURFACE)
+        self.build_options(self.options_panel)
 
         # Download button
         self.download_button = HoverButton(body, text="Download", bg=self.accent, hover_bg=self.accent_hover,
@@ -133,8 +147,21 @@ class ConverterTab(tk.Frame):
     def build_extra_options(self, parent):
         """Hook for platform-specific controls next to the format toggle."""
 
+    def build_options(self, panel):
+        row = tk.Frame(panel, bg=SURFACE)
+        row.pack(fill="x", padx=16, pady=14)
+        col = self.option_column(row, "AUDIO FORMAT")
+        self.make_dropdown(col, self.audio_format, AUDIO_FORMATS, bg=SURFACE_HOVER,
+                           command=self.update_toggle_labels).pack(anchor="w", pady=(6, 0))
+
+    def option_column(self, row, text):
+        col = tk.Frame(row, bg=row["bg"])
+        col.pack(side="left", anchor="n", padx=(0, 24))
+        self.section_label(col, text)
+        return col
+
     def section_label(self, parent, text):
-        tk.Label(parent, text=text, bg=BG, fg=MUTED, font=(FONT, 9, "bold")).pack(anchor="w")
+        tk.Label(parent, text=text, bg=parent["bg"], fg=MUTED, font=(FONT, 9, "bold")).pack(anchor="w")
 
     def make_entry(self, parent):
         # Wrap the entry in a frame so it gets inner padding and a focus-highlight border
@@ -149,13 +176,48 @@ class ConverterTab(tk.Frame):
         entry.bind("<FocusOut>", lambda e: border.config(bg=SURFACE_HOVER))
         return entry
 
+    def make_dropdown(self, parent, variable, values, width=12, bg=SURFACE, size=10, pady=8, command=None):
+        button = tk.Menubutton(parent, bg=bg, fg=TEXT,
+                               activebackground=SURFACE_RAISED if bg == SURFACE_HOVER else SURFACE_HOVER,
+                               activeforeground=TEXT, disabledforeground=MUTED, relief="flat", bd=0,
+                               font=(FONT, size, "bold"), width=width, pady=pady, cursor="hand2")
+        menu = tk.Menu(button, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=self.accent,
+                       activeforeground=self.accent_fg, bd=0, font=(FONT, 10))
+        for value in values:
+            menu.add_radiobutton(label=value, variable=variable, value=value, command=command)
+        button.config(menu=menu)
+        # Show the current value with a dropdown arrow (the native indicator looks out of place)
+        show_value = lambda *_: button.config(text=f"{variable.get()}  ▾")
+        variable.trace_add("write", show_value)
+        show_value()
+        return button
+
     # ---------- Actions ----------
 
-    def select_format(self, fmt):
-        self.format.set(fmt)
-        selected, other = (self.mp3_button, self.mp4_button) if fmt == "MP3" else (self.mp4_button, self.mp3_button)
+    def select_media(self, media):
+        self.media.set(media)
+        selected, other = ((self.audio_button, self.video_button) if media == "audio"
+                           else (self.video_button, self.audio_button))
         selected.set_colors(self.accent, self.accent_hover, self.accent_fg)
         other.set_colors(SURFACE, SURFACE_HOVER, MUTED)
+        self.update_toggle_labels()
+
+    def update_toggle_labels(self):
+        self.audio_button.config(text=f"♪  {self.audio_format.get()}  ·  Audio")
+        self.video_button.config(text="▶  MP4  ·  Video")
+
+    def output_name(self):
+        return self.audio_format.get() if self.media.get() == "audio" else "MP4"
+
+    def toggle_options(self):
+        self.options_open = not self.options_open
+        if self.options_open:
+            self.options_panel.pack(fill="x", pady=(0, 18), before=self.download_button)
+            self.options_button.config(text="⚙  Fewer options  ▴")
+        else:
+            self.options_panel.pack_forget()
+            self.options_button.config(text="⚙  More options  ▾")
+        self.winfo_toplevel().fit_to_content()
 
     def paste_url(self):
         try:
@@ -206,45 +268,36 @@ class ConverterTab(tk.Frame):
         self.progress["value"] = percent
         self.set_status(text, self.accent)
 
-    def download_mp3(self, url, folder_path):
+    def build_ydl_options(self, folder_path):
+        # Built on the main thread, since Tk variables shouldn't be read from the download thread
         ydl_opts = {
             'ffmpeg_location': 'C:/ffmpeg/bin',
-            'format': 'bestaudio/best',
             'outtmpl': f'{folder_path}/%(title)s.%(ext)s',
             'socket_timeout': 30,
             'retries': 10,
             'fragment_retries': 10,
-            'postprocessors': [{
-                'key': 'FFmpegExtractAudio',
-                'preferredcodec': 'mp3',
-                'preferredquality': '192',
-            }],
-        }
-        self.run_download(url, folder_path, ydl_opts)
-
-    def download_mp4(self, url, folder_path):
-        ydl_opts = {
-            'ffmpeg_location': 'C:/ffmpeg/bin',
-            'format': 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]',
-            'merge_output_format': 'mp4',
-            'outtmpl': f'{folder_path}/%(title)s.%(ext)s',
-            'socket_timeout': 30,
-            'retries': 10,
-            'fragment_retries': 10,
-            'nocheckcertificate': True
-        }
-        self.run_download(url, folder_path, ydl_opts)
-
-    def run_download(self, url, folder_path, ydl_opts):
-        ydl_opts.update({
             'progress_hooks': [self.progress_hook],
             'postprocessor_hooks': [self.postprocessor_hook],
             # YouTube needs a JS runtime to unlock formats; yt-dlp only enables deno by default
             'js_runtimes': {'deno': {}, 'node': {}},
             'quiet': True,
             'noprogress': True,
-        })
+        }
+        if self.media.get() == "audio":
+            ydl_opts['format'] = 'bestaudio/best'
+            ydl_opts['postprocessors'] = [{
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': self.audio_format.get().lower(),
+                'preferredquality': '192',
+            }]
+        else:
+            ydl_opts['format'] = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]'
+            ydl_opts['merge_output_format'] = 'mp4'
+            ydl_opts['nocheckcertificate'] = True
         ydl_opts.update(self.extra_ydl_options(folder_path))
+        return ydl_opts
+
+    def run_download(self, url, folder_path, ydl_opts):
         try:
             with YoutubeDL(ydl_opts) as ydl:
                 ydl.download([url])
@@ -268,12 +321,12 @@ class ConverterTab(tk.Frame):
         if success:
             self.last_folder = info
             self.progress["value"] = 100
-            self.set_status(f"✓  {self.format.get()} saved successfully", SUCCESS)
+            self.set_status(f"✓  {self.output_name()} saved successfully", SUCCESS)
             self.open_folder_button.pack(side="right")
         else:
             self.progress["value"] = 0
             self.set_status("✕  Download failed", ERROR)
-            messagebox.showerror("Error", f"An error occurred while downloading the {self.format.get()}: "
+            messagebox.showerror("Error", f"An error occurred while downloading the {self.output_name()}: "
                                           f"{self.friendly_error(info)}")
 
     def download_media(self):
@@ -302,8 +355,8 @@ class ConverterTab(tk.Frame):
         self.download_button.config(disabledforeground=MUTED)
         self.set_status("Starting download…", self.accent)
 
-        target = self.download_mp3 if self.format.get() == "MP3" else self.download_mp4
-        threading.Thread(target=target, args=(url, folder_path), daemon=True).start()
+        ydl_opts = self.build_ydl_options(folder_path)
+        threading.Thread(target=self.run_download, args=(url, folder_path, ydl_opts), daemon=True).start()
 
 
 class InstagramTab(ConverterTab):
@@ -318,23 +371,14 @@ class InstagramTab(ConverterTab):
         col = tk.Frame(parent, bg=BG)
         col.pack(side="right", anchor="n")
         self.section_label(col, "USE LOGIN FROM")
-        picker = tk.Menubutton(col, textvariable=self.browser, bg=SURFACE, fg=TEXT,
-                               activebackground=SURFACE_HOVER, activeforeground=TEXT, relief="flat",
-                               bd=0, font=(FONT, 11, "bold"), width=12, pady=11, cursor="hand2",
-                               indicatoron=True)
-        picker.pack(anchor="w", pady=(6, 0))
-        menu = tk.Menu(picker, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=self.accent,
-                       activeforeground=TEXT, bd=0, font=(FONT, 10))
-        for name in self.browsers:
-            menu.add_radiobutton(label=name, variable=self.browser, value=name)
-        picker.config(menu=menu)
+        self.make_dropdown(col, self.browser, self.browsers, size=11, pady=11).pack(anchor="w", pady=(6, 0))
 
     def extra_ydl_options(self, folder_path):
         opts = {
             # Instagram titles are all "Video by <user>", so add the post ID to keep names unique
             'outtmpl': f'{folder_path}/%(title)s [%(id)s].%(ext)s',
-            # Some reels have no sound: MP3 should fail clearly, MP4 can still save the silent video
-            'format': ('bestaudio/best[acodec!=none]' if self.format.get() == "MP3"
+            # Some reels have no sound: audio should fail clearly, MP4 can still save the silent video
+            'format': ('bestaudio/best[acodec!=none]' if self.media.get() == "audio"
                        else 'bestvideo*+bestaudio/best'),
         }
         if self.browser.get() != "None":
@@ -343,8 +387,8 @@ class InstagramTab(ConverterTab):
 
     def friendly_error(self, message):
         lowered = message.lower()
-        if "requested format is not available" in lowered and self.format.get() == "MP3":
-            return "This reel has no sound, so there's no audio to save as an MP3."
+        if "requested format is not available" in lowered and self.media.get() == "audio":
+            return f"This reel has no sound, so there's no audio to save as an {self.output_name()}."
         if "empty media response" in lowered or "login" in lowered:
             return ("Instagram wouldn't share this post without a login (it may be private or "
                     "age-restricted).\n\nLog in to Instagram in your browser, then choose that browser "
@@ -366,10 +410,10 @@ class TikTokTab(ConverterTab):
             # Captions can be very long, so trim the title and add the video ID to keep names unique
             'outtmpl': f'{folder_path}/%(uploader)s - %(title).60B [%(id)s].%(ext)s',
             # "download*" formats are watermarked. The "audio" format is the clip's sound/music track
-            # rather than the video's own audio, so MP3 is pulled from the video and only falls back to it.
+            # rather than the video's own audio, so audio is pulled from the video and only falls back to it.
             # H.264 is preferred for MP4 because Windows can't play TikTok's H.265 files out of the box.
             'format': ('best[acodec!=none][vcodec!=none][format_id!*=download]/best[acodec!=none][vcodec!=none]/bestaudio'
-                       if self.format.get() == "MP3" else
+                       if self.media.get() == "audio" else
                        'best[vcodec^=h264][format_id!*=download]/best[vcodec!=none][format_id!*=download]/best[vcodec!=none]'),
         }
 
@@ -481,6 +525,17 @@ class App(tk.Tk):
                 tab.pack_forget()
         self.current_tab = self.tabs[name]
         self.configure(bg=self.current_tab.accent)  # Window border follows the active tab's color
+        self.fit_to_content()
+
+    def fit_to_content(self):
+        # Resize the window to the active tab, e.g. when its options panel opens or closes
+        self.update_idletasks()
+        height = self.root_frame.winfo_reqheight() + 2
+        # Move the window up if it would grow past the bottom of the screen or under the taskbar
+        work_area = ctypes.wintypes.RECT()
+        ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work_area), 0)  # SPI_GETWORKAREA
+        y = max(work_area.top, min(self.winfo_y(), work_area.bottom - height))
+        self.geometry(f"{self.window_width}x{height}+{self.winfo_x()}+{y}")
 
     # ---------- Window behaviour ----------
 
