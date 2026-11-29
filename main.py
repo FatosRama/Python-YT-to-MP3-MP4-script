@@ -20,6 +20,7 @@ TEXT = "#E6F4F7"
 MUTED = "#7FA7AF"
 ERROR = "#E5736B"
 SUCCESS = "#5BD08A"
+WARNING = "#E8B94A"
 IG_ACCENT = "#E1306C"
 IG_ACCENT_HOVER = "#F0568A"
 TT_ACCENT = "#25F4EE"
@@ -50,10 +51,30 @@ class HoverButton(tk.Button):
         self.config(bg=bg, fg=fg, activebackground=hover_bg, activeforeground=fg)
 
 
+class ErrorLog:
+    """yt-dlp logger that keeps error messages, so failures inside a playlist can still be reported."""
+
+    def __init__(self):
+        self.errors = []
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        self.errors.append(msg)
+
+
 class ConverterTab(tk.Frame):
     """One converter page: format picker, URL, save folder, options, download button and progress."""
 
     url_label = "URL"
+    supports_playlists = True
 
     def __init__(self, master, platform, accent, accent_hover, accent_fg):
         super().__init__(master, bg=BG)
@@ -66,9 +87,12 @@ class ConverterTab(tk.Frame):
         self.audio_format = tk.StringVar(value="MP3")
         self.audio_quality = tk.StringVar(value="192 kbps")
         self.video_quality = tk.StringVar(value="Best")
+        self.whole_playlist = tk.BooleanVar(value=False)
         self.options_open = False
         self.downloading = False
         self.last_folder = None
+        self.saved_files = []
+        self.playlist_total = None
 
         self.progress_style = f"{platform}.Horizontal.TProgressbar"
         ttk.Style(self).configure(self.progress_style, troughcolor=SURFACE, background=accent,
@@ -164,6 +188,12 @@ class ConverterTab(tk.Frame):
         col = self.option_column(row, "VIDEO QUALITY")
         self.make_dropdown(col, self.video_quality, VIDEO_QUALITIES, bg=SURFACE_HOVER).pack(anchor="w", pady=(6, 0))
 
+        checkbox_row = tk.Frame(panel, bg=SURFACE)
+        checkbox_row.pack(fill="x", padx=16, pady=(0, 14))
+        if self.supports_playlists:
+            self.make_checkbox(checkbox_row, "Download whole playlist",
+                               self.whole_playlist).pack(side="left", padx=(0, 24))
+
         # Keep the toggle labels in sync with the chosen format and quality
         for variable in (self.audio_format, self.video_quality):
             variable.trace_add("write", lambda *_: self.update_toggle_labels())
@@ -190,6 +220,12 @@ class ConverterTab(tk.Frame):
         entry.bind("<FocusIn>", lambda e: border.config(bg=self.accent))
         entry.bind("<FocusOut>", lambda e: border.config(bg=SURFACE_HOVER))
         return entry
+
+    def make_checkbox(self, parent, text, variable):
+        bg = parent["bg"]
+        return tk.Checkbutton(parent, text=text, variable=variable, bg=bg, fg=TEXT, activebackground=bg,
+                              activeforeground=TEXT, selectcolor=SURFACE_HOVER, font=(FONT, 10), bd=0,
+                              highlightthickness=0, cursor="hand2")
 
     def make_dropdown(self, parent, variable, values, width=12, bg=SURFACE, size=10, pady=8):
         button = tk.Menubutton(parent, bg=bg, fg=TEXT,
@@ -265,7 +301,16 @@ class ConverterTab(tk.Frame):
 
     # ---------- Download ----------
 
+    def item_prefix(self, info):
+        # "Item 3 of 12" while downloading a playlist, nothing for a single video
+        index, count = info.get("playlist_index"), info.get("n_entries") or info.get("playlist_count")
+        if index and count:
+            self.playlist_total = count
+            return f"Item {index} of {count}   ·   "
+        return ""
+
     def progress_hook(self, d):
+        prefix = self.item_prefix(d.get("info_dict") or {})
         if d["status"] == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             downloaded = d.get("downloaded_bytes", 0)
@@ -276,13 +321,14 @@ class ConverterTab(tk.Frame):
             if d.get("eta") is not None:
                 minutes, seconds = divmod(int(d["eta"]), 60)
                 parts.append(f"{minutes}:{seconds:02d} left")
-            self.after(0, self.update_progress, percent, "   ·   ".join(parts))
+            self.after(0, self.update_progress, percent, prefix + "   ·   ".join(parts))
         elif d["status"] == "finished":
-            self.after(0, self.update_progress, 100, "Processing…")
+            self.after(0, self.update_progress, 100, prefix + "Processing…")
 
     def postprocessor_hook(self, d):
         if d["status"] == "started":
-            self.after(0, self.update_progress, 100, "Converting with FFmpeg…")
+            prefix = self.item_prefix(d.get("info_dict") or {})
+            self.after(0, self.update_progress, 100, prefix + "Converting with FFmpeg…")
 
     def update_progress(self, percent, text):
         self.progress["value"] = percent
@@ -318,15 +364,32 @@ class ConverterTab(tk.Frame):
             # everywhere (YouTube otherwise picks AV1, which some players can't open)
             quality = self.video_quality.get()
             ydl_opts['format_sort'] = ['res' if quality == "Best" else f'res:{quality[:-1]}', 'vcodec:h264']
+        if self.supports_playlists:
+            # For links like watch?v=...&list=..., only download the playlist when asked to
+            ydl_opts['noplaylist'] = not self.whole_playlist.get()
+            if self.whole_playlist.get():
+                # Each playlist gets its own folder of numbered files, and an unavailable video
+                # doesn't stop the rest from downloading
+                ydl_opts['outtmpl'] = (f'{folder_path}/%(playlist_title|)s/'
+                                       f'%(playlist_index&{{:03d}} - |)s%(title)s.%(ext)s')
+                ydl_opts['ignoreerrors'] = True
         ydl_opts.update(self.extra_ydl_options(folder_path))
         return ydl_opts
 
     def run_download(self, url, folder_path, ydl_opts):
+        self.saved_files = []
+        self.playlist_total = None
+        log = ErrorLog()
+        ydl_opts = {**ydl_opts, 'logger': log, 'post_hooks': [self.saved_files.append]}
         try:
             with YoutubeDL(ydl_opts) as ydl:
                 ydl.download([url])
         except Exception as e:
             self.after(0, self.download_finished, False, str(e))
+            return
+        if log.errors and not self.saved_files:
+            # With ignoreerrors on, yt-dlp doesn't raise, so report the last error it logged
+            self.after(0, self.download_finished, False, log.errors[-1])
         else:
             self.after(0, self.download_finished, True, folder_path)
 
@@ -343,9 +406,19 @@ class ConverterTab(tk.Frame):
         self.download_button.config(state="normal", text="Download")
         self.download_button.set_colors(self.accent, self.accent_hover, self.accent_fg)
         if success:
-            self.last_folder = info
+            # Open the folder the files actually went to, e.g. a playlist's own subfolder
+            self.last_folder = os.path.dirname(self.saved_files[-1]) if self.saved_files else info
             self.progress["value"] = 100
-            self.set_status(f"✓  {self.output_name()} saved successfully", SUCCESS)
+            saved = len(self.saved_files)
+            if self.playlist_total or saved > 1:
+                missing = max((self.playlist_total or saved) - saved, 0)
+                if missing:
+                    self.set_status(f"✓  Saved {saved} of {saved + missing} files   ·   "
+                                    f"{missing} couldn't be downloaded", WARNING)
+                else:
+                    self.set_status(f"✓  Saved all {saved} {self.output_name()} files", SUCCESS)
+            else:
+                self.set_status(f"✓  {self.output_name()} saved successfully", SUCCESS)
             self.open_folder_button.pack(side="right")
         else:
             self.progress["value"] = 0
@@ -387,6 +460,7 @@ class InstagramTab(ConverterTab):
     """Public reels download without a login; the browser picker is for private or restricted posts."""
 
     url_label = "REEL URL"
+    supports_playlists = False
     browsers = ["None", "Firefox", "Chrome", "Edge", "Brave", "Opera"]
 
     def build_extra_options(self, parent):
@@ -428,6 +502,7 @@ class TikTokTab(ConverterTab):
     """Public TikTok videos download without a login or watermark."""
 
     url_label = "VIDEO URL"
+    supports_playlists = False
 
     def extra_ydl_options(self, folder_path):
         return {
