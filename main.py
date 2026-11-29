@@ -1,12 +1,15 @@
 import ctypes
 import ctypes.wintypes
+import math
 import os
+import re
 import threading
 import tkinter as tk
 from tkinter import ttk
 from tkinter import filedialog
 from tkinter import messagebox
 from yt_dlp import YoutubeDL
+from yt_dlp.utils import download_range_func
 
 
 # Color palette
@@ -49,6 +52,28 @@ class HoverButton(tk.Button):
         self.default_bg = bg
         self.hover_bg = hover_bg
         self.config(bg=bg, fg=fg, activebackground=hover_bg, activeforeground=fg)
+
+
+def parse_time(text):
+    """Turn "80", "1:20", "1:02:03" or "1:20.5" into seconds. Empty text gives None."""
+    text = text.strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"\d+(:[0-5]?\d){0,2}(\.\d+)?", text):
+        raise ValueError(f'"{text}" isn\'t a valid time. Use seconds, m:ss or h:mm:ss.')
+    seconds = 0.0
+    for part in text.split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds
+
+
+def time_label(seconds):
+    """Turn seconds into a file-name friendly label like "1m20s" or "1h02m03s"."""
+    if math.isinf(seconds):
+        return "end"
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}h{minutes:02d}m{secs:02d}s" if hours else f"{minutes}m{secs:02d}s"
 
 
 class ErrorLog:
@@ -191,6 +216,12 @@ class ConverterTab(tk.Frame):
         self.audio_quality_dropdown.pack(anchor="w", pady=(6, 0))
         col = self.option_column(row, "VIDEO QUALITY")
         self.make_dropdown(col, self.video_quality, VIDEO_QUALITIES, bg=SURFACE_HOVER).pack(anchor="w", pady=(6, 0))
+        col = self.option_column(row, "TRIM (OPTIONAL)")
+        trim_row = tk.Frame(col, bg=SURFACE)
+        trim_row.pack(anchor="w", pady=(6, 0))
+        self.trim_start = self.make_time_entry(trim_row, "start")
+        tk.Label(trim_row, text="–", bg=SURFACE, fg=MUTED, font=(FONT, 10, "bold")).pack(side="left", padx=4)
+        self.trim_end = self.make_time_entry(trim_row, "end")
 
         checkbox_row = tk.Frame(panel, bg=SURFACE)
         checkbox_row.pack(fill="x", padx=16, pady=(0, 14))
@@ -207,7 +238,7 @@ class ConverterTab(tk.Frame):
 
     def option_column(self, row, text):
         col = tk.Frame(row, bg=row["bg"])
-        col.pack(side="left", anchor="n", padx=(0, 24))
+        col.pack(side="left", anchor="n", padx=(0, 18))
         self.section_label(col, text)
         return col
 
@@ -233,7 +264,45 @@ class ConverterTab(tk.Frame):
                               activeforeground=TEXT, selectcolor=SURFACE_HOVER, font=(FONT, 10), bd=0,
                               highlightthickness=0, cursor="hand2")
 
-    def make_dropdown(self, parent, variable, values, width=12, bg=SURFACE, size=10, pady=8):
+    def make_time_entry(self, parent, placeholder):
+        # Small entry that shows a grey placeholder ("start"/"end") while it's empty
+        entry = tk.Entry(parent, width=7, font=(FONT, 10, "bold"), bg=SURFACE_HOVER, fg=MUTED,
+                         insertbackground=self.accent, relief="flat", bd=0, justify="center")
+        entry.pack(side="left", ipady=7)
+        entry.insert(0, placeholder)
+        entry.placeholder = placeholder
+
+        def on_focus_in(_):
+            if entry.get() == placeholder:
+                entry.delete(0, tk.END)
+            entry.config(fg=TEXT)
+
+        def on_focus_out(_):
+            if not entry.get().strip():
+                entry.delete(0, tk.END)
+                entry.insert(0, placeholder)
+                entry.config(fg=MUTED)
+
+        entry.bind("<FocusIn>", on_focus_in)
+        entry.bind("<FocusOut>", on_focus_out)
+        return entry
+
+    def time_value(self, entry):
+        value = entry.get().strip()
+        return "" if value == entry.placeholder else value
+
+    def trim_range(self):
+        """The (start, end) seconds to keep, or None for the whole video. Raises ValueError if invalid."""
+        start = parse_time(self.time_value(self.trim_start))
+        end = parse_time(self.time_value(self.trim_end))
+        if start is None and end is None:
+            return None
+        start, end = start or 0, math.inf if end is None else end
+        if end <= start:
+            raise ValueError("The trim end time has to be after the start time.")
+        return start, end
+
+    def make_dropdown(self, parent, variable, values, width=10, bg=SURFACE, size=10, pady=8):
         button = tk.Menubutton(parent, bg=bg, fg=TEXT,
                                activebackground=SURFACE_RAISED if bg == SURFACE_HOVER else SURFACE_HOVER,
                                activeforeground=TEXT, disabledforeground=MUTED, relief="flat", bd=0,
@@ -337,8 +406,20 @@ class ConverterTab(tk.Frame):
             self.after(0, self.update_progress, 100, prefix + "Converting with FFmpeg…")
 
     def update_progress(self, percent, text):
+        self.stop_busy()
         self.progress["value"] = percent
         self.set_status(text, self.accent)
+
+    def start_busy(self, text):
+        # Moving bar for steps that don't report progress, like downloading only part of a video
+        self.progress.config(mode="indeterminate")
+        self.progress.start(12)
+        self.set_status(text, self.accent)
+
+    def stop_busy(self):
+        if str(self.progress["mode"]) == "indeterminate":
+            self.progress.stop()
+            self.progress.config(mode="determinate")
 
     def build_ydl_options(self, folder_path):
         # Built on the main thread, since Tk variables shouldn't be read from the download thread
@@ -407,6 +488,13 @@ class ConverterTab(tk.Frame):
                 folder = f'{folder_path}/%(playlist_title|)s'
                 name = f'%(playlist_index&{{:03d}} - |)s{name}'
                 ydl_opts['ignoreerrors'] = True
+        trim = self.trim_range()
+        if trim:
+            ydl_opts['download_ranges'] = download_range_func(None, [trim])
+            # Cut exactly at the chosen times instead of the nearest keyframe
+            ydl_opts['force_keyframes_at_cuts'] = True
+            # Keep trimmed clips apart from full downloads, which yt-dlp would otherwise skip as existing
+            name += f' ({time_label(trim[0])}-{time_label(trim[1])})'
         ydl_opts['outtmpl'] = f'{folder}/{name}.%(ext)s'
         ydl_opts.update(self.extra_ydl_options())
         return ydl_opts
@@ -439,6 +527,7 @@ class ConverterTab(tk.Frame):
         return message
 
     def download_finished(self, success, info, note=""):
+        self.stop_busy()
         self.downloading = False
         self.download_button.config(state="normal", text="Download")
         self.download_button.set_colors(self.accent, self.accent_hover, self.accent_fg)
@@ -482,6 +571,13 @@ class ConverterTab(tk.Frame):
             self.set_status("That folder doesn't exist.", ERROR)
             self.folder_path_entry.focus_set()
             return
+        try:
+            self.trim_range()
+        except ValueError as e:
+            self.set_status(str(e), ERROR)
+            if not self.options_open:
+                self.toggle_options()
+            return
 
         self.downloading = True
         self.open_folder_button.pack_forget()
@@ -489,7 +585,10 @@ class ConverterTab(tk.Frame):
         self.download_button.config(state="disabled", text="Downloading…")
         self.download_button.set_colors(SURFACE_HOVER, SURFACE_HOVER, MUTED)
         self.download_button.config(disabledforeground=MUTED)
-        self.set_status("Starting download…", self.accent)
+        if self.trim_range():
+            self.start_busy("Downloading the selected part…")
+        else:
+            self.set_status("Starting download…", self.accent)
 
         ydl_opts = self.build_ydl_options(folder_path)
         threading.Thread(target=self.run_download, args=(url, folder_path, ydl_opts), daemon=True).start()
