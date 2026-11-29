@@ -96,7 +96,168 @@ class ErrorLog:
         self.errors.append(msg)
 
 
-class ConverterTab(tk.Frame):
+class BaseTab(tk.Frame):
+    """Shared look and behaviour of every tab: styled widgets, save folder, action button and progress."""
+
+    def __init__(self, master, name, accent, accent_hover, accent_fg):
+        super().__init__(master, bg=BG)
+        self.accent = accent
+        self.accent_hover = accent_hover
+        self.accent_fg = accent_fg
+        self.running = False
+        self.last_folder = None
+
+        self.progress_style = f"{name}.Horizontal.TProgressbar"
+        ttk.Style(self).configure(self.progress_style, troughcolor=SURFACE, background=accent,
+                                  bordercolor=SURFACE, lightcolor=accent, darkcolor=accent, thickness=10)
+
+    def start(self):
+        """The tab's main action, run by its big button and the Enter key."""
+        raise NotImplementedError
+
+    # ---------- Shared sections ----------
+
+    def build_header(self, body, title, subtitle):
+        tk.Label(body, text=title, bg=BG, fg=self.accent, font=(FONT, 20, "bold")).pack(anchor="w")
+        tk.Label(body, text=subtitle, bg=BG, fg=MUTED, font=(FONT, 10)).pack(anchor="w", pady=(2, 22))
+
+    def build_folder_row(self, body):
+        self.section_label(body, "SAVE TO")
+        folder_row = tk.Frame(body, bg=BG)
+        folder_row.pack(fill="x", pady=(6, 10))
+        self.folder_path_entry = self.make_entry(folder_row)
+        HoverButton(folder_row, text="Browse", font=(FONT, 10, "bold"), width=9, fg=self.accent,
+                    command=self.browse_folder).pack(side="left", fill="y", padx=(8, 0))
+        default_folder = os.path.join(os.path.expanduser("~"), "Downloads")
+        if os.path.isdir(default_folder):
+            self.folder_path_entry.insert(0, default_folder)
+
+    def build_action_button(self, body, text):
+        self.action_text = text
+        self.action_button = HoverButton(body, text=text, bg=self.accent, hover_bg=self.accent_hover,
+                                         fg=self.accent_fg, font=(FONT, 13, "bold"), pady=10,
+                                         command=self.start)
+        self.action_button.pack(fill="x")
+
+    def build_status(self, body):
+        self.progress = ttk.Progressbar(body, style=self.progress_style, mode="determinate", maximum=100)
+        self.progress.pack(fill="x", pady=(18, 6))
+
+        status_row = tk.Frame(body, bg=BG)
+        status_row.pack(fill="x")
+        self.status_label = tk.Label(status_row, text="Ready", bg=BG, fg=MUTED, font=(FONT, 10),
+                                     anchor="w")
+        self.status_label.pack(side="left", fill="x", expand=True)
+        self.open_folder_button = HoverButton(status_row, text="Open folder", font=(FONT, 9, "bold"),
+                                              fg=self.accent, padx=10, command=self.open_folder)
+
+    def set_running(self, running, busy_text=None):
+        """Lock the action button while work runs in the background, and unlock it afterwards."""
+        self.running = running
+        if running:
+            self.open_folder_button.pack_forget()
+            self.progress["value"] = 0
+            self.action_button.config(state="disabled", text=busy_text, disabledforeground=MUTED)
+            self.action_button.set_colors(SURFACE_HOVER, SURFACE_HOVER, MUTED)
+        else:
+            self.stop_busy()
+            self.action_button.config(state="normal", text=self.action_text)
+            self.action_button.set_colors(self.accent, self.accent_hover, self.accent_fg)
+
+    # ---------- Widgets ----------
+
+    def option_column(self, row, text):
+        col = tk.Frame(row, bg=row["bg"])
+        col.pack(side="left", anchor="n", padx=(0, 18))
+        self.section_label(col, text)
+        return col
+
+    def section_label(self, parent, text):
+        tk.Label(parent, text=text, bg=parent["bg"], fg=MUTED, font=(FONT, 9, "bold")).pack(anchor="w")
+
+    def make_entry(self, parent):
+        # Wrap the entry in a frame so it gets inner padding and a focus-highlight border
+        border = tk.Frame(parent, bg=SURFACE_HOVER)
+        border.pack(side="left", fill="x", expand=True)
+        inner = tk.Frame(border, bg=SURFACE)
+        inner.pack(fill="x", padx=1, pady=1)
+        entry = tk.Entry(inner, font=(FONT, 12), bg=SURFACE, fg=TEXT, insertbackground=self.accent,
+                         relief="flat", bd=0)
+        entry.pack(fill="x", padx=10, ipady=8)
+        entry.bind("<FocusIn>", lambda e: border.config(bg=self.accent))
+        entry.bind("<FocusOut>", lambda e: border.config(bg=SURFACE_HOVER))
+        return entry
+
+    def make_checkbox(self, parent, text, variable):
+        bg = parent["bg"]
+        return tk.Checkbutton(parent, text=text, variable=variable, bg=bg, fg=TEXT, activebackground=bg,
+                              activeforeground=TEXT, selectcolor=SURFACE_HOVER, font=(FONT, 10), bd=0,
+                              highlightthickness=0, cursor="hand2")
+
+    def make_dropdown(self, parent, variable, values, width=10, bg=SURFACE, size=10, pady=8):
+        button = tk.Menubutton(parent, bg=bg, fg=TEXT,
+                               activebackground=SURFACE_RAISED if bg == SURFACE_HOVER else SURFACE_HOVER,
+                               activeforeground=TEXT, disabledforeground=MUTED, relief="flat", bd=0,
+                               font=(FONT, size, "bold"), width=width, pady=pady, cursor="hand2")
+        menu = tk.Menu(button, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=self.accent,
+                       activeforeground=self.accent_fg, bd=0, font=(FONT, 10))
+        for value in values:
+            menu.add_radiobutton(label=value, variable=variable, value=value)
+        button.config(menu=menu)
+        # Show the current value with a dropdown arrow (the native indicator looks out of place)
+        show_value = lambda *_: button.config(text=f"{variable.get()}  ▾")
+        variable.trace_add("write", show_value)
+        show_value()
+        return button
+
+    # ---------- Actions ----------
+
+    def browse_folder(self):
+        folder_path = filedialog.askdirectory(
+            initialdir=self.folder_path_entry.get() or "/",
+            title="Select a Folder"
+        )
+        if folder_path:
+            self.folder_path_entry.delete(0, tk.END)
+            self.folder_path_entry.insert(0, folder_path)
+
+    def checked_folder(self):
+        """The save folder, or None (after telling the user why) if it's missing or doesn't exist."""
+        folder_path = self.folder_path_entry.get().strip()
+        if not folder_path:
+            self.set_status("Please select a folder to save the media.", ERROR)
+        elif not os.path.isdir(folder_path):
+            self.set_status("That folder doesn't exist.", ERROR)
+        else:
+            return folder_path
+        self.folder_path_entry.focus_set()
+        return None
+
+    def open_folder(self):
+        if self.last_folder and os.path.isdir(self.last_folder):
+            os.startfile(self.last_folder)
+
+    def set_status(self, text, color=MUTED):
+        self.status_label.config(text=text, fg=color)
+
+    def update_progress(self, percent, text):
+        self.stop_busy()
+        self.progress["value"] = percent
+        self.set_status(text, self.accent)
+
+    def start_busy(self, text):
+        # Moving bar for steps that don't report progress, like downloading only part of a video
+        self.progress.config(mode="indeterminate")
+        self.progress.start(12)
+        self.set_status(text, self.accent)
+
+    def stop_busy(self):
+        if str(self.progress["mode"]) == "indeterminate":
+            self.progress.stop()
+            self.progress.config(mode="determinate")
+
+
+class ConverterTab(BaseTab):
     """One converter page: format picker, URL, save folder, options, download button and progress."""
 
     url_label = "URL"
@@ -104,11 +265,8 @@ class ConverterTab(tk.Frame):
     file_name = '%(title)s'  # yt-dlp output template, without the folder or extension
 
     def __init__(self, master, platform, accent, accent_hover, accent_fg):
-        super().__init__(master, bg=BG)
+        super().__init__(master, platform, accent, accent_hover, accent_fg)
         self.platform = platform
-        self.accent = accent
-        self.accent_hover = accent_hover
-        self.accent_fg = accent_fg
 
         self.media = tk.StringVar(value="audio")
         self.audio_format = tk.StringVar(value="MP3")
@@ -118,14 +276,8 @@ class ConverterTab(tk.Frame):
         self.embed_thumbnail = tk.BooleanVar(value=False)
         self.subtitles = tk.BooleanVar(value=False)
         self.options_open = False
-        self.downloading = False
-        self.last_folder = None
         self.saved_files = []
         self.playlist_total = None
-
-        self.progress_style = f"{platform}.Horizontal.TProgressbar"
-        ttk.Style(self).configure(self.progress_style, troughcolor=SURFACE, background=accent,
-                                  bordercolor=SURFACE, lightcolor=accent, darkcolor=accent, thickness=10)
 
         self.build()
 
@@ -135,10 +287,8 @@ class ConverterTab(tk.Frame):
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True, padx=40, pady=(22, 24))
 
-        tk.Label(body, text=f"{self.platform} to MP3/MP4 Converter", bg=BG, fg=self.accent,
-                 font=(FONT, 20, "bold")).pack(anchor="w")
-        tk.Label(body, text="Paste a link, pick a format, and hit download.", bg=BG, fg=MUTED,
-                 font=(FONT, 10)).pack(anchor="w", pady=(2, 22))
+        self.build_header(body, f"{self.platform} to MP3/MP4 Converter",
+                          "Paste a link, pick a format, and hit download.")
 
         # Audio/video toggle
         format_row = tk.Frame(body, bg=BG)
@@ -165,16 +315,7 @@ class ConverterTab(tk.Frame):
         HoverButton(url_row, text="Paste", font=(FONT, 10, "bold"), width=9, fg=self.accent,
                     command=self.paste_url).pack(side="left", fill="y", padx=(8, 0))
 
-        # Folder input
-        self.section_label(body, "SAVE TO")
-        folder_row = tk.Frame(body, bg=BG)
-        folder_row.pack(fill="x", pady=(6, 10))
-        self.folder_path_entry = self.make_entry(folder_row)
-        HoverButton(folder_row, text="Browse", font=(FONT, 10, "bold"), width=9, fg=self.accent,
-                    command=self.browse_folder).pack(side="left", fill="y", padx=(8, 0))
-        default_folder = os.path.join(os.path.expanduser("~"), "Downloads")
-        if os.path.isdir(default_folder):
-            self.folder_path_entry.insert(0, default_folder)
+        self.build_folder_row(body)
 
         # Extra settings stay hidden until "More options" is clicked, to keep the main screen simple
         self.options_button = HoverButton(body, text="⚙  More options  ▾", bg=BG, hover_bg=SURFACE,
@@ -184,23 +325,8 @@ class ConverterTab(tk.Frame):
         self.options_panel = tk.Frame(body, bg=SURFACE)
         self.build_options(self.options_panel)
 
-        # Download button
-        self.download_button = HoverButton(body, text="Download", bg=self.accent, hover_bg=self.accent_hover,
-                                           fg=self.accent_fg, font=(FONT, 13, "bold"), pady=10,
-                                           command=self.download_media)
-        self.download_button.pack(fill="x")
-
-        # Progress + status
-        self.progress = ttk.Progressbar(body, style=self.progress_style, mode="determinate", maximum=100)
-        self.progress.pack(fill="x", pady=(18, 6))
-
-        status_row = tk.Frame(body, bg=BG)
-        status_row.pack(fill="x")
-        self.status_label = tk.Label(status_row, text="Ready", bg=BG, fg=MUTED, font=(FONT, 10),
-                                     anchor="w")
-        self.status_label.pack(side="left", fill="x", expand=True)
-        self.open_folder_button = HoverButton(status_row, text="Open folder", font=(FONT, 9, "bold"),
-                                              fg=self.accent, padx=10, command=self.open_folder)
+        self.build_action_button(body, "Download")
+        self.build_status(body)
 
     def build_extra_options(self, parent):
         """Hook for platform-specific controls next to the format toggle."""
@@ -235,34 +361,6 @@ class ConverterTab(tk.Frame):
         for variable in (self.audio_format, self.video_quality):
             variable.trace_add("write", lambda *_: self.update_toggle_labels())
         self.update_toggle_labels()
-
-    def option_column(self, row, text):
-        col = tk.Frame(row, bg=row["bg"])
-        col.pack(side="left", anchor="n", padx=(0, 18))
-        self.section_label(col, text)
-        return col
-
-    def section_label(self, parent, text):
-        tk.Label(parent, text=text, bg=parent["bg"], fg=MUTED, font=(FONT, 9, "bold")).pack(anchor="w")
-
-    def make_entry(self, parent):
-        # Wrap the entry in a frame so it gets inner padding and a focus-highlight border
-        border = tk.Frame(parent, bg=SURFACE_HOVER)
-        border.pack(side="left", fill="x", expand=True)
-        inner = tk.Frame(border, bg=SURFACE)
-        inner.pack(fill="x", padx=1, pady=1)
-        entry = tk.Entry(inner, font=(FONT, 12), bg=SURFACE, fg=TEXT, insertbackground=self.accent,
-                         relief="flat", bd=0)
-        entry.pack(fill="x", padx=10, ipady=8)
-        entry.bind("<FocusIn>", lambda e: border.config(bg=self.accent))
-        entry.bind("<FocusOut>", lambda e: border.config(bg=SURFACE_HOVER))
-        return entry
-
-    def make_checkbox(self, parent, text, variable):
-        bg = parent["bg"]
-        return tk.Checkbutton(parent, text=text, variable=variable, bg=bg, fg=TEXT, activebackground=bg,
-                              activeforeground=TEXT, selectcolor=SURFACE_HOVER, font=(FONT, 10), bd=0,
-                              highlightthickness=0, cursor="hand2")
 
     def make_time_entry(self, parent, placeholder):
         # Small entry that shows a grey placeholder ("start"/"end") while it's empty
@@ -302,22 +400,6 @@ class ConverterTab(tk.Frame):
             raise ValueError("The trim end time has to be after the start time.")
         return start, end
 
-    def make_dropdown(self, parent, variable, values, width=10, bg=SURFACE, size=10, pady=8):
-        button = tk.Menubutton(parent, bg=bg, fg=TEXT,
-                               activebackground=SURFACE_RAISED if bg == SURFACE_HOVER else SURFACE_HOVER,
-                               activeforeground=TEXT, disabledforeground=MUTED, relief="flat", bd=0,
-                               font=(FONT, size, "bold"), width=width, pady=pady, cursor="hand2")
-        menu = tk.Menu(button, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=self.accent,
-                       activeforeground=self.accent_fg, bd=0, font=(FONT, 10))
-        for value in values:
-            menu.add_radiobutton(label=value, variable=variable, value=value)
-        button.config(menu=menu)
-        # Show the current value with a dropdown arrow (the native indicator looks out of place)
-        show_value = lambda *_: button.config(text=f"{variable.get()}  ▾")
-        variable.trace_add("write", show_value)
-        show_value()
-        return button
-
     # ---------- Actions ----------
 
     def select_media(self, media):
@@ -343,7 +425,7 @@ class ConverterTab(tk.Frame):
     def toggle_options(self):
         self.options_open = not self.options_open
         if self.options_open:
-            self.options_panel.pack(fill="x", pady=(0, 18), before=self.download_button)
+            self.options_panel.pack(fill="x", pady=(0, 18), before=self.action_button)
             self.options_button.config(text="⚙  Fewer options  ▴")
         else:
             self.options_panel.pack_forget()
@@ -357,22 +439,6 @@ class ConverterTab(tk.Frame):
             return
         self.url_entry.delete(0, tk.END)
         self.url_entry.insert(0, text)
-
-    def browse_folder(self):
-        folder_path = filedialog.askdirectory(
-            initialdir=self.folder_path_entry.get() or "/",
-            title="Select a Folder"
-        )
-        if folder_path:
-            self.folder_path_entry.delete(0, tk.END)
-            self.folder_path_entry.insert(0, folder_path)
-
-    def open_folder(self):
-        if self.last_folder and os.path.isdir(self.last_folder):
-            os.startfile(self.last_folder)
-
-    def set_status(self, text, color=MUTED):
-        self.status_label.config(text=text, fg=color)
 
     # ---------- Download ----------
 
@@ -404,22 +470,6 @@ class ConverterTab(tk.Frame):
         if d["status"] == "started":
             prefix = self.item_prefix(d.get("info_dict") or {})
             self.after(0, self.update_progress, 100, prefix + "Converting with FFmpeg…")
-
-    def update_progress(self, percent, text):
-        self.stop_busy()
-        self.progress["value"] = percent
-        self.set_status(text, self.accent)
-
-    def start_busy(self, text):
-        # Moving bar for steps that don't report progress, like downloading only part of a video
-        self.progress.config(mode="indeterminate")
-        self.progress.start(12)
-        self.set_status(text, self.accent)
-
-    def stop_busy(self):
-        if str(self.progress["mode"]) == "indeterminate":
-            self.progress.stop()
-            self.progress.config(mode="determinate")
 
     def build_ydl_options(self, folder_path):
         # Built on the main thread, since Tk variables shouldn't be read from the download thread
@@ -527,10 +577,7 @@ class ConverterTab(tk.Frame):
         return message
 
     def download_finished(self, success, info, note=""):
-        self.stop_busy()
-        self.downloading = False
-        self.download_button.config(state="normal", text="Download")
-        self.download_button.set_colors(self.accent, self.accent_hover, self.accent_fg)
+        self.set_running(False)
         if success:
             # Open the folder the files actually went to, e.g. a playlist's own subfolder
             self.last_folder = os.path.dirname(self.saved_files[-1]) if self.saved_files else info
@@ -554,22 +601,16 @@ class ConverterTab(tk.Frame):
             messagebox.showerror("Error", f"An error occurred while downloading the {self.output_name()}: "
                                           f"{self.friendly_error(info)}")
 
-    def download_media(self):
-        if self.downloading:
+    def start(self):
+        if self.running:
             return
         url = self.url_entry.get().strip()
-        folder_path = self.folder_path_entry.get().strip()
         if not url:
             self.set_status(f"Please enter a {self.platform} URL.", ERROR)
             self.url_entry.focus_set()
             return
+        folder_path = self.checked_folder()
         if not folder_path:
-            self.set_status("Please select a folder to save the media.", ERROR)
-            self.folder_path_entry.focus_set()
-            return
-        if not os.path.isdir(folder_path):
-            self.set_status("That folder doesn't exist.", ERROR)
-            self.folder_path_entry.focus_set()
             return
         try:
             self.trim_range()
@@ -579,12 +620,7 @@ class ConverterTab(tk.Frame):
                 self.toggle_options()
             return
 
-        self.downloading = True
-        self.open_folder_button.pack_forget()
-        self.progress["value"] = 0
-        self.download_button.config(state="disabled", text="Downloading…")
-        self.download_button.set_colors(SURFACE_HOVER, SURFACE_HOVER, MUTED)
-        self.download_button.config(disabledforeground=MUTED)
+        self.set_running(True, "Downloading…")
         if self.trim_range():
             self.start_busy("Downloading the selected part…")
         else:
@@ -687,7 +723,7 @@ class App(tk.Tk):
         self.build_title_bar()
         self.build_tabs()
 
-        self.bind("<Return>", lambda e: self.current_tab.download_media())
+        self.bind("<Return>", lambda e: self.current_tab.start())
         self.bind("<Map>", self.on_restore)
         self.after(10, self.show_in_taskbar)
 
