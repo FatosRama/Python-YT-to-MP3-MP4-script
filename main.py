@@ -7,7 +7,8 @@ import re
 import subprocess
 import threading
 import tkinter as tk
-from dataclasses import dataclass, replace
+import tkinter.font as tkfont
+from dataclasses import dataclass
 from tkinter import ttk
 from tkinter import filedialog
 from tkinter import messagebox
@@ -34,17 +35,25 @@ class Theme:
     error: str
 
 
-APP_THEME = Theme(
+# Each site's tab uses that site's own colors
+YOUTUBE_THEME = Theme(  # White page, YouTube red, near-black text
+    bg="#FFFFFF", surface="#F2F2F2", surface_hover="#E5E5E5", surface_raised="#D9D9D9",
+    text="#0F0F0F", muted="#606060", accent="#FF0000", accent_hover="#CC0000", accent_fg="#FFFFFF",
+    highlight="#FF0000", button_fg="#0F0F0F", success="#188038", warning="#B06000", error="#C5221F")
+INSTAGRAM_THEME = Theme(  # White page, Instagram pink, with the logo gradient under the title
+    bg="#FFFFFF", surface="#EFEFEF", surface_hover="#DBDBDB", surface_raised="#C7C7C7",
+    text="#262626", muted="#737373", accent="#E1306C", accent_hover="#C13584", accent_fg="#FFFFFF",
+    highlight="#E1306C", button_fg="#C13584", success="#2E7D32", warning="#B26A00", error="#ED4956")
+TIKTOK_THEME = Theme(  # Black page, TikTok red buttons and cyan highlights
+    bg="#000000", surface="#161823", surface_hover="#25262F", surface_raised="#33343D",
+    text="#FFFFFF", muted="#8A8B91", accent="#FE2C55", accent_hover="#FF4D70", accent_fg="#FFFFFF",
+    highlight="#25F4EE", button_fg="#25F4EE", success="#4ADE80", warning="#FACC15", error="#FF5C77")
+FILES_THEME = Theme(  # The app's own dark teal
     bg="#0B1F24", surface="#0D2A30", surface_hover="#12404A", surface_raised="#185463",
     text="#E6F4F7", muted="#7FA7AF", accent="#2EA9BF", accent_hover="#3CC3DA", accent_fg="#0B1F24",
     highlight="#2EA9BF", button_fg="#2EA9BF", success="#5BD08A", warning="#E8B94A", error="#E5736B")
-YOUTUBE_THEME = APP_THEME
-INSTAGRAM_THEME = replace(APP_THEME, accent="#E1306C", accent_hover="#F0568A", accent_fg="#E6F4F7",
-                          highlight="#E1306C", button_fg="#E1306C")
-TIKTOK_THEME = replace(APP_THEME, accent="#25F4EE", accent_hover="#7DF9F5", highlight="#25F4EE",
-                       button_fg="#25F4EE")
-FILES_THEME = replace(APP_THEME, accent="#A78BFA", accent_hover="#C4B5FD", highlight="#A78BFA",
-                      button_fg="#A78BFA")
+INSTAGRAM_GRADIENT = ["#FEDA75", "#FA7E1E", "#D62976", "#962FBF", "#4F5BD5"]
+TIKTOK_CYAN = "#25F4EE"
 
 FONT = "Segoe UI"
 
@@ -78,6 +87,26 @@ class HoverButton(tk.Button):
         self.default_bg = bg
         self.hover_bg = hover_bg
         self.config(bg=bg, fg=fg, activebackground=hover_bg, activeforeground=fg)
+
+
+def hex_to_rgb(color):
+    return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def is_light(color):
+    red, green, blue = hex_to_rgb(color)
+    return (0.299 * red + 0.587 * green + 0.114 * blue) / 255 > 0.6
+
+
+def draw_gradient(canvas, width, height, stops):
+    """Fill a canvas with a left-to-right gradient through the given colors."""
+    for x in range(width):
+        position = x / max(width - 1, 1) * (len(stops) - 1)
+        index = min(int(position), len(stops) - 2)
+        start, end = hex_to_rgb(stops[index]), hex_to_rgb(stops[index + 1])
+        mix = position - index
+        color = "#%02x%02x%02x" % tuple(round(a + (b - a) * mix) for a, b in zip(start, end))
+        canvas.create_line(x, 0, x, height, fill=color)
 
 
 def parse_time(text):
@@ -212,8 +241,12 @@ class BaseTab(tk.Frame):
         body = tk.Frame(self, bg=t.bg)
         body.pack(fill="both", expand=True, padx=36, pady=(24, 26))
 
-        self.build_title(body, title)
-        tk.Label(body, text=subtitle, bg=t.bg, fg=t.muted, font=(FONT, 10)).pack(anchor="w", pady=(2, 22))
+        # Fixed height, so tabs with a taller title (like Instagram's gradient) don't shift the page
+        title_area = tk.Frame(body, bg=t.bg, height=46)
+        title_area.pack(fill="x")
+        title_area.pack_propagate(False)
+        self.build_title(title_area, title)
+        tk.Label(body, text=subtitle, bg=t.bg, fg=t.muted, font=(FONT, 10)).pack(anchor="w", pady=(0, 22))
 
         columns = tk.Frame(body, bg=t.bg)
         columns.pack(fill="both", expand=True)
@@ -727,6 +760,17 @@ class ConverterTab(BaseTab):
         threading.Thread(target=self.run_download, args=(url, folder_path, ydl_opts), daemon=True).start()
 
 
+class YouTubeTab(ConverterTab):
+    def build_title(self, body, title):
+        # Like YouTube's logo: a white play symbol on a red badge, next to near-black text
+        t = self.theme
+        row = tk.Frame(body, bg=t.bg)
+        row.pack(anchor="w")
+        tk.Label(row, text="▶", bg=t.accent, fg=t.accent_fg, font=(FONT, 13), padx=10).pack(side="left",
+                                                                                          padx=(0, 10))
+        tk.Label(row, text=title, bg=t.bg, fg=t.text, font=(FONT, 20, "bold")).pack(side="left")
+
+
 class InstagramTab(ConverterTab):
     """Public reels download without a login; the browser picker is for private or restricted posts."""
 
@@ -735,6 +779,14 @@ class InstagramTab(ConverterTab):
     # Instagram titles are all "Video by <user>", so add the post ID to keep names unique
     file_name = '%(title)s [%(id)s]'
     browsers = ["None", "Firefox", "Chrome", "Edge", "Brave", "Opera"]
+
+    def build_title(self, body, title):
+        super().build_title(body, title)
+        # Instagram's logo gradient as a thin bar under the title
+        width = tkfont.Font(family=FONT, size=20, weight="bold").measure(title)
+        bar = tk.Canvas(body, width=width, height=4, bg=self.theme.bg, highlightthickness=0, bd=0)
+        bar.pack(anchor="w", pady=(2, 2))
+        draw_gradient(bar, width, 4, INSTAGRAM_GRADIENT)
 
     def build_extra_options(self, grid):
         self.browser = tk.StringVar(value="None")
@@ -773,6 +825,16 @@ class TikTokTab(ConverterTab):
     supports_playlists = False
     # Captions can be very long, so trim the title and add the video ID to keep names unique
     file_name = '%(uploader)s - %(title).60B [%(id)s]'
+
+    def build_title(self, body, title):
+        # TikTok's logo effect: a white title with cyan and red copies offset behind it
+        t = self.theme
+        font = tkfont.Font(family=FONT, size=20, weight="bold")
+        canvas = tk.Canvas(body, width=font.measure(title) + 4, height=font.metrics("linespace") + 3,
+                           bg=t.bg, highlightthickness=0, bd=0)
+        canvas.pack(anchor="w")
+        for x, y, color in ((0, 0, TIKTOK_CYAN), (3, 3, t.accent), (1.5, 1.5, t.text)):
+            canvas.create_text(x, y, text=title, font=font, fill=color, anchor="nw")
 
     def extra_ydl_options(self):
         return {
@@ -960,13 +1022,14 @@ class LocalFileTab(BaseTab):
 class SidebarItem(tk.Frame):
     """One sidebar entry: an indicator bar, the tab's icon in its own color, and its name."""
 
-    def __init__(self, master, icon, text, icon_color, command):
+    def __init__(self, master, icon, text, tab_theme, command):
         super().__init__(master, cursor="hand2")
+        self.tab_theme = tab_theme
         self.theme = None
         self.active = False
         self.indicator = tk.Frame(self, width=4)
         self.indicator.pack(side="left", fill="y")
-        self.icon = tk.Label(self, text=icon, fg=icon_color, font=(FONT, 13, "bold"), width=2)
+        self.icon = tk.Label(self, text=icon, font=(FONT, 13, "bold"), width=2)
         self.icon.pack(side="left", padx=(14, 4), pady=9)
         self.label = tk.Label(self, text=text, font=(FONT, 11, "bold"), anchor="w")
         self.label.pack(side="left", fill="x", expand=True)
@@ -986,6 +1049,11 @@ class SidebarItem(tk.Frame):
             widget.config(bg=bg)
         self.label.config(fg=t.text if self.active else t.muted)
         self.indicator.config(bg=t.accent if self.active else bg)
+        # The icon keeps its own tab's color; a pale one (TikTok cyan) switches to its accent on light pages
+        icon_color = self.tab_theme.highlight
+        if is_light(t.bg) and is_light(icon_color):
+            icon_color = self.tab_theme.accent
+        self.icon.config(fg=icon_color)
 
 
 class App(tk.Tk):
@@ -1063,7 +1131,7 @@ class App(tk.Tk):
         content.grid_rowconfigure(0, weight=1)
         content.grid_columnconfigure(0, weight=1)
         self.tabs = {
-            "YouTube": ConverterTab(content, "YouTube", YOUTUBE_THEME),
+            "YouTube": YouTubeTab(content, "YouTube", YOUTUBE_THEME),
             "Instagram": InstagramTab(content, "Instagram", INSTAGRAM_THEME),
             "TikTok": TikTokTab(content, "TikTok", TIKTOK_THEME),
             "Files": LocalFileTab(content, FILES_THEME),
@@ -1080,7 +1148,7 @@ class App(tk.Tk):
                                    font=(FONT, 8, "bold"))
                 heading.pack(anchor="w", padx=18, pady=(18, 6))
                 self.sidebar_headings.append(heading)
-            item = SidebarItem(self.sidebar, icons[name], name, tab.theme.highlight,
+            item = SidebarItem(self.sidebar, icons[name], name, tab.theme,
                                command=lambda n=name: self.show_tab(n))
             item.pack(fill="x")
             self.sidebar_items[name] = item
