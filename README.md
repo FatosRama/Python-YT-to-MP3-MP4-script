@@ -1,6 +1,6 @@
 # Python YT to MP3/MP4 Script
 
-This is a simple desktop app that helps you download YouTube, Instagram and TikTok content in the format you actually want.
+This is a simple desktop app that helps you download YouTube, Instagram and TikTok content in the format you actually want, and convert audio and video files you already have.
 
 Instead of dealing with command-line tools, you just open the app, pick the YouTube, Instagram or TikTok tab, paste a link, choose `MP3` for audio or `MP4` for video, pick where to save it, and click download.
 
@@ -8,14 +8,29 @@ The goal of this project is to keep things quick and beginner-friendly: a clean 
 
 ## Supported sites
 
-- **YouTube** – videos to MP3 or MP4.
+- **YouTube** – videos and whole playlists to audio or MP4.
 - **Instagram** – public reels download without a login. For private or restricted posts, log in to Instagram in your browser and pick that browser under "Use login from" (Firefox works best).
-- **TikTok** – public videos to MP3 or MP4, without the TikTok watermark.
+- **TikTok** – public videos to audio or MP4, without the TikTok watermark.
+
+## More options
+
+Click **More options** under the save folder on any download tab to:
+
+- **Pick an audio format** – MP3, M4A, WAV, FLAC or Opus.
+- **Pick the quality** – 128 to 320 kbps for audio, and 360p up to 4K for video.
+- **Trim** – save only part of a video or song by entering a start and/or end time (for example `1:20` to `2:05`).
+- **Embed cover art & tags** – adds the thumbnail as cover art plus the title and artist.
+- **English subtitles** – embedded in MP4s, or saved as an `.srt` file next to audio.
+- **Download whole playlist** (YouTube) – saves every video in the playlist into its own folder as numbered files.
+
+## Converting your own files
+
+The **Files** tab converts audio and video that's already on your computer, without downloading anything. Choose one or more files, pick a format (MP3, M4A, WAV, FLAC, Opus, MP4, MKV, MOV or WebM), and click **Convert**. The new files are saved next to the originals by default, and existing files are never overwritten.
 
 ## Requirements
 
 - Python with `yt-dlp` installed: `pip install -U "yt-dlp[default]"`
-- [FFmpeg](https://ffmpeg.org/) in `C:/ffmpeg/bin`, used to convert audio to MP3 and to merge video and audio into MP4.
+- [FFmpeg](https://ffmpeg.org/) in `C:/ffmpeg/bin`, used to convert audio, merge video and audio, trim, embed cover art and subtitles, and for the Files tab.
 - [Node.js](https://nodejs.org/) or [Deno](https://deno.com/), which yt-dlp needs to download from YouTube.
 
 If downloads start failing (for example with `HTTP Error 403`), update yt-dlp with the `pip` command above. These sites change often, and new yt-dlp releases fix that.
