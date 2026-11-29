@@ -7,6 +7,7 @@ import re
 import subprocess
 import threading
 import tkinter as tk
+from dataclasses import dataclass, replace
 from tkinter import ttk
 from tkinter import filedialog
 from tkinter import messagebox
@@ -14,24 +15,36 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import download_range_func
 
 
-# Color palette
-BG = "#0B1F24"
-SURFACE = "#0D2A30"
-SURFACE_HOVER = "#12404A"
-SURFACE_RAISED = "#185463"
-ACCENT = "#2EA9BF"
-ACCENT_HOVER = "#3CC3DA"
-TEXT = "#E6F4F7"
-MUTED = "#7FA7AF"
-ERROR = "#E5736B"
-SUCCESS = "#5BD08A"
-WARNING = "#E8B94A"
-IG_ACCENT = "#E1306C"
-IG_ACCENT_HOVER = "#F0568A"
-TT_ACCENT = "#25F4EE"
-TT_ACCENT_HOVER = "#7DF9F5"
-FILES_ACCENT = "#A78BFA"
-FILES_ACCENT_HOVER = "#C4B5FD"
+@dataclass(frozen=True)
+class Theme:
+    """Colors for one tab. The title bar and sidebar switch to the active tab's theme."""
+    bg: str              # page background
+    surface: str         # inputs, cards and secondary buttons
+    surface_hover: str   # hovered surfaces, input borders and dividers
+    surface_raised: str  # hovered controls inside cards
+    text: str
+    muted: str           # labels, hints and inactive items
+    accent: str          # main button, selected options and the title
+    accent_hover: str
+    accent_fg: str       # text on the accent color
+    highlight: str       # progress bar, focused inputs and the tab's sidebar icon
+    button_fg: str       # text on secondary buttons (Paste, Browse, ...)
+    success: str
+    warning: str
+    error: str
+
+
+APP_THEME = Theme(
+    bg="#0B1F24", surface="#0D2A30", surface_hover="#12404A", surface_raised="#185463",
+    text="#E6F4F7", muted="#7FA7AF", accent="#2EA9BF", accent_hover="#3CC3DA", accent_fg="#0B1F24",
+    highlight="#2EA9BF", button_fg="#2EA9BF", success="#5BD08A", warning="#E8B94A", error="#E5736B")
+YOUTUBE_THEME = APP_THEME
+INSTAGRAM_THEME = replace(APP_THEME, accent="#E1306C", accent_hover="#F0568A", accent_fg="#E6F4F7",
+                          highlight="#E1306C", button_fg="#E1306C")
+TIKTOK_THEME = replace(APP_THEME, accent="#25F4EE", accent_hover="#7DF9F5", highlight="#25F4EE",
+                       button_fg="#25F4EE")
+FILES_THEME = replace(APP_THEME, accent="#A78BFA", accent_hover="#C4B5FD", highlight="#A78BFA",
+                      button_fg="#A78BFA")
 
 FONT = "Segoe UI"
 
@@ -53,7 +66,7 @@ FFMPEG_DIR = "C:/ffmpeg/bin"
 class HoverButton(tk.Button):
     """Flat button that changes color on hover."""
 
-    def __init__(self, master, bg=SURFACE, hover_bg=SURFACE_HOVER, fg=ACCENT, **kwargs):
+    def __init__(self, master, bg, hover_bg, fg, **kwargs):
         super().__init__(master, bg=bg, fg=fg, activebackground=hover_bg, activeforeground=fg,
                          relief="flat", bd=0, cursor="hand2", **kwargs)
         self.default_bg = bg
@@ -170,19 +183,19 @@ class ErrorLog:
 
 
 class BaseTab(tk.Frame):
-    """Shared look and behaviour of every tab: styled widgets, save folder, action button and progress."""
+    """Shared look and behaviour of every tab: a header, the main controls on the left, an options card
+    on the right, and the save folder, action button and progress bar."""
 
-    def __init__(self, master, name, accent, accent_hover, accent_fg):
-        super().__init__(master, bg=BG)
-        self.accent = accent
-        self.accent_hover = accent_hover
-        self.accent_fg = accent_fg
+    def __init__(self, master, name, theme):
+        super().__init__(master, bg=theme.bg)
+        self.theme = theme
         self.running = False
         self.last_folder = None
 
         self.progress_style = f"{name}.Horizontal.TProgressbar"
-        ttk.Style(self).configure(self.progress_style, troughcolor=SURFACE, background=accent,
-                                  bordercolor=SURFACE, lightcolor=accent, darkcolor=accent, thickness=10)
+        ttk.Style(self).configure(self.progress_style, troughcolor=theme.surface, background=theme.highlight,
+                                  bordercolor=theme.surface, lightcolor=theme.highlight,
+                                  darkcolor=theme.highlight, thickness=8)
 
     def start(self):
         """The tab's main action, run by its big button and the Enter key."""
@@ -193,90 +206,125 @@ class BaseTab(tk.Frame):
 
     # ---------- Shared sections ----------
 
-    def build_header(self, body, title, subtitle):
-        tk.Label(body, text=title, bg=BG, fg=self.accent, font=(FONT, 20, "bold")).pack(anchor="w")
-        tk.Label(body, text=subtitle, bg=BG, fg=MUTED, font=(FONT, 10)).pack(anchor="w", pady=(2, 22))
+    def build_layout(self, title, subtitle, card_title):
+        """Build the header and the two columns, and return the left column and the options card."""
+        t = self.theme
+        body = tk.Frame(self, bg=t.bg)
+        body.pack(fill="both", expand=True, padx=36, pady=(24, 26))
 
-    def build_folder_row(self, body):
-        self.section_label(body, "SAVE TO")
-        folder_row = tk.Frame(body, bg=BG)
-        folder_row.pack(fill="x", pady=(6, 10))
+        self.build_title(body, title)
+        tk.Label(body, text=subtitle, bg=t.bg, fg=t.muted, font=(FONT, 10)).pack(anchor="w", pady=(2, 22))
+
+        columns = tk.Frame(body, bg=t.bg)
+        columns.pack(fill="both", expand=True)
+        left = tk.Frame(columns, bg=t.bg)
+        left.pack(side="left", fill="both", expand=True)
+        # Same card width on every tab, so the left column doesn't shift when switching tabs
+        card = tk.Frame(columns, bg=t.surface, width=300)
+        card.pack(side="right", fill="y", padx=(28, 0))
+        card.pack_propagate(False)
+        inner = tk.Frame(card, bg=t.surface)
+        inner.pack(fill="both", expand=True, padx=20, pady=18)
+        tk.Label(inner, text=card_title, bg=t.surface, fg=t.text, font=(FONT, 11, "bold")).pack(anchor="w",
+                                                                                               pady=(0, 12))
+        return left, inner
+
+    def build_title(self, body, title):
+        tk.Label(body, text=title, bg=self.theme.bg, fg=self.theme.accent,
+                 font=(FONT, 20, "bold")).pack(anchor="w")
+
+    def build_folder_row(self, parent):
+        self.section_label(parent, "SAVE TO")
+        folder_row = tk.Frame(parent, bg=self.theme.bg)
+        folder_row.pack(fill="x", pady=(6, 24))
         self.folder_path_entry = self.make_entry(folder_row)
-        HoverButton(folder_row, text="Browse", font=(FONT, 10, "bold"), width=9, fg=self.accent,
-                    command=self.browse_folder).pack(side="left", fill="y", padx=(8, 0))
+        self.make_button(folder_row, "Browse", self.browse_folder).pack(side="left", fill="y", padx=(8, 0))
         default_folder = os.path.join(os.path.expanduser("~"), "Downloads")
         if os.path.isdir(default_folder):
             self.folder_path_entry.insert(0, default_folder)
 
-    def build_action_button(self, body, text):
+    def build_action_button(self, parent, text):
+        t = self.theme
         self.action_text = text
-        self.action_button = HoverButton(body, text=text, bg=self.accent, hover_bg=self.accent_hover,
-                                         fg=self.accent_fg, font=(FONT, 13, "bold"), pady=10,
-                                         command=self.start)
+        self.action_button = HoverButton(parent, bg=t.accent, hover_bg=t.accent_hover, fg=t.accent_fg,
+                                         text=text, font=(FONT, 13, "bold"), pady=10, command=self.start)
         self.action_button.pack(fill="x")
 
-    def build_status(self, body):
-        self.progress = ttk.Progressbar(body, style=self.progress_style, mode="determinate", maximum=100)
-        self.progress.pack(fill="x", pady=(18, 6))
+    def build_status(self, parent):
+        t = self.theme
+        self.progress = ttk.Progressbar(parent, style=self.progress_style, mode="determinate", maximum=100)
+        self.progress.pack(fill="x", pady=(16, 6))
 
-        status_row = tk.Frame(body, bg=BG)
+        status_row = tk.Frame(parent, bg=t.bg)
         status_row.pack(fill="x")
-        self.status_label = tk.Label(status_row, text="Ready", bg=BG, fg=MUTED, font=(FONT, 10),
+        self.status_label = tk.Label(status_row, text="Ready", bg=t.bg, fg=t.muted, font=(FONT, 10),
                                      anchor="w")
         self.status_label.pack(side="left", fill="x", expand=True)
-        self.open_folder_button = HoverButton(status_row, text="Open folder", font=(FONT, 9, "bold"),
-                                              fg=self.accent, padx=10, command=self.open_folder)
+        self.open_folder_button = self.make_button(status_row, "Open folder", self.open_folder,
+                                                   font=(FONT, 9, "bold"), padx=10)
 
     def set_running(self, running, busy_text=None):
         """Lock the action button while work runs in the background, and unlock it afterwards."""
+        t = self.theme
         self.running = running
         if running:
             self.open_folder_button.pack_forget()
             self.progress["value"] = 0
-            self.action_button.config(state="disabled", text=busy_text, disabledforeground=MUTED)
-            self.action_button.set_colors(SURFACE_HOVER, SURFACE_HOVER, MUTED)
+            self.action_button.config(state="disabled", text=busy_text, disabledforeground=t.muted)
+            self.action_button.set_colors(t.surface_hover, t.surface_hover, t.muted)
         else:
             self.stop_busy()
             self.action_button.config(state="normal", text=self.action_text)
-            self.action_button.set_colors(self.accent, self.accent_hover, self.accent_fg)
+            self.action_button.set_colors(t.accent, t.accent_hover, t.accent_fg)
 
     # ---------- Widgets ----------
 
-    def option_column(self, row, text):
-        col = tk.Frame(row, bg=row["bg"])
-        col.pack(side="left", anchor="n", padx=(0, 18))
-        self.section_label(col, text)
-        return col
+    def option_field(self, grid, text, row, column):
+        """A labelled cell in the options card's grid; returns the frame to put the control in."""
+        cell = tk.Frame(grid, bg=grid["bg"])
+        cell.grid(row=row, column=column, sticky="nw", padx=(0, 18), pady=(0, 14))
+        self.section_label(cell, text)
+        return cell
 
     def section_label(self, parent, text):
-        tk.Label(parent, text=text, bg=parent["bg"], fg=MUTED, font=(FONT, 9, "bold")).pack(anchor="w")
+        tk.Label(parent, text=text, bg=parent["bg"], fg=self.theme.muted,
+                 font=(FONT, 9, "bold")).pack(anchor="w")
+
+    def make_button(self, parent, text, command, **kwargs):
+        """Secondary button, like Paste or Browse."""
+        t = self.theme
+        options = {"font": (FONT, 10, "bold"), "width": 9, **kwargs}
+        return HoverButton(parent, bg=t.surface, hover_bg=t.surface_hover, fg=t.button_fg, text=text,
+                           command=command, **options)
 
     def make_entry(self, parent):
         # Wrap the entry in a frame so it gets inner padding and a focus-highlight border
-        border = tk.Frame(parent, bg=SURFACE_HOVER)
+        t = self.theme
+        border = tk.Frame(parent, bg=t.surface_hover)
         border.pack(side="left", fill="x", expand=True)
-        inner = tk.Frame(border, bg=SURFACE)
+        inner = tk.Frame(border, bg=t.surface)
         inner.pack(fill="x", padx=1, pady=1)
-        entry = tk.Entry(inner, font=(FONT, 12), bg=SURFACE, fg=TEXT, insertbackground=self.accent,
-                         relief="flat", bd=0)
+        entry = tk.Entry(inner, font=(FONT, 12), bg=t.surface, fg=t.text, insertbackground=t.text,
+                         readonlybackground=t.surface, relief="flat", bd=0)
         entry.pack(fill="x", padx=10, ipady=8)
-        entry.bind("<FocusIn>", lambda e: border.config(bg=self.accent))
-        entry.bind("<FocusOut>", lambda e: border.config(bg=SURFACE_HOVER))
+        entry.bind("<FocusIn>", lambda e: border.config(bg=t.highlight))
+        entry.bind("<FocusOut>", lambda e: border.config(bg=t.surface_hover))
         return entry
 
     def make_checkbox(self, parent, text, variable):
+        t = self.theme
         bg = parent["bg"]
-        return tk.Checkbutton(parent, text=text, variable=variable, bg=bg, fg=TEXT, activebackground=bg,
-                              activeforeground=TEXT, selectcolor=SURFACE_HOVER, font=(FONT, 10), bd=0,
+        return tk.Checkbutton(parent, text=text, variable=variable, bg=bg, fg=t.text, activebackground=bg,
+                              activeforeground=t.text, selectcolor=t.bg, font=(FONT, 10), bd=0,
                               highlightthickness=0, cursor="hand2")
 
-    def make_dropdown(self, parent, variable, values, width=10, bg=SURFACE, size=10, pady=8):
-        button = tk.Menubutton(parent, bg=bg, fg=TEXT,
-                               activebackground=SURFACE_RAISED if bg == SURFACE_HOVER else SURFACE_HOVER,
-                               activeforeground=TEXT, disabledforeground=MUTED, relief="flat", bd=0,
+    def make_dropdown(self, parent, variable, values, width=10, size=10, pady=8):
+        t = self.theme
+        button = tk.Menubutton(parent, bg=t.surface_hover, fg=t.text, activebackground=t.surface_raised,
+                               activeforeground=t.text, disabledforeground=t.muted, relief="flat", bd=0,
                                font=(FONT, size, "bold"), width=width, pady=pady, cursor="hand2")
-        menu = tk.Menu(button, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=self.accent,
-                       activeforeground=self.accent_fg, bd=0, font=(FONT, 10))
+        menu = tk.Menu(button, tearoff=0, bg=t.bg, fg=t.text, activebackground=t.accent,
+                       activeforeground=t.accent_fg, bd=0, font=(FONT, 10))
         for value in values:
             menu.add_radiobutton(label=value, variable=variable, value=value)
         button.config(menu=menu)
@@ -301,9 +349,9 @@ class BaseTab(tk.Frame):
         """The save folder, or None (after telling the user why) if it's missing or doesn't exist."""
         folder_path = self.folder_path_entry.get().strip()
         if not folder_path:
-            self.set_status("Please select a folder to save the media.", ERROR)
+            self.set_status("Please select a folder to save the media.", self.theme.error)
         elif not os.path.isdir(folder_path):
-            self.set_status("That folder doesn't exist.", ERROR)
+            self.set_status("That folder doesn't exist.", self.theme.error)
         else:
             return folder_path
         self.folder_path_entry.focus_set()
@@ -313,19 +361,19 @@ class BaseTab(tk.Frame):
         if self.last_folder and os.path.isdir(self.last_folder):
             os.startfile(self.last_folder)
 
-    def set_status(self, text, color=MUTED):
-        self.status_label.config(text=text, fg=color)
+    def set_status(self, text, color=None):
+        self.status_label.config(text=text, fg=color or self.theme.muted)
 
     def update_progress(self, percent, text):
         self.stop_busy()
         self.progress["value"] = percent
-        self.set_status(text, self.accent)
+        self.set_status(text, self.theme.text)
 
     def start_busy(self, text):
         # Moving bar for steps that don't report progress, like downloading only part of a video
         self.progress.config(mode="indeterminate")
         self.progress.start(12)
-        self.set_status(text, self.accent)
+        self.set_status(text, self.theme.text)
 
     def stop_busy(self):
         if str(self.progress["mode"]) == "indeterminate":
@@ -334,14 +382,14 @@ class BaseTab(tk.Frame):
 
 
 class ConverterTab(BaseTab):
-    """One converter page: format picker, URL, save folder, options, download button and progress."""
+    """One converter page: format, link, save folder and download button, with an options card beside them."""
 
     url_label = "URL"
     supports_playlists = True
     file_name = '%(title)s'  # yt-dlp output template, without the folder or extension
 
-    def __init__(self, master, platform, accent, accent_hover, accent_fg):
-        super().__init__(master, platform, accent, accent_hover, accent_fg)
+    def __init__(self, master, platform, theme):
+        super().__init__(master, platform, theme)
         self.platform = platform
 
         self.media = tk.StringVar(value="audio")
@@ -351,7 +399,6 @@ class ConverterTab(BaseTab):
         self.whole_playlist = tk.BooleanVar(value=False)
         self.embed_thumbnail = tk.BooleanVar(value=False)
         self.subtitles = tk.BooleanVar(value=False)
-        self.options_open = False
         self.saved_files = []
         self.playlist_total = None
 
@@ -360,88 +407,73 @@ class ConverterTab(BaseTab):
     # ---------- UI construction ----------
 
     def build(self):
-        body = tk.Frame(self, bg=BG)
-        body.pack(fill="both", expand=True, padx=40, pady=(22, 24))
-
-        self.build_header(body, f"{self.platform} to MP3/MP4 Converter",
-                          "Paste a link, pick a format, and hit download.")
+        t = self.theme
+        left, card = self.build_layout(f"{self.platform} to MP3/MP4 Converter",
+                                       "Paste a link, pick a format, and hit download.", "Options")
 
         # Audio/video toggle
-        format_row = tk.Frame(body, bg=BG)
-        format_row.pack(fill="x", pady=(0, 20))
-        format_col = tk.Frame(format_row, bg=BG)
-        format_col.pack(side="left")
-        self.section_label(format_col, "FORMAT")
-        toggle = tk.Frame(format_col, bg=SURFACE)
-        toggle.pack(anchor="w", pady=(6, 0))
-        self.audio_button = HoverButton(toggle, font=(FONT, 11, "bold"), width=16, pady=8,
+        self.section_label(left, "FORMAT")
+        toggle = tk.Frame(left, bg=t.surface)
+        toggle.pack(anchor="w", pady=(6, 18))
+        self.audio_button = HoverButton(toggle, bg=t.surface, hover_bg=t.surface_hover, fg=t.muted,
+                                        font=(FONT, 11, "bold"), width=16, pady=8,
                                         command=lambda: self.select_media("audio"))
         self.audio_button.pack(side="left", padx=3, pady=3)
-        self.video_button = HoverButton(toggle, font=(FONT, 11, "bold"), width=16, pady=8,
+        self.video_button = HoverButton(toggle, bg=t.surface, hover_bg=t.surface_hover, fg=t.muted,
+                                        font=(FONT, 11, "bold"), width=16, pady=8,
                                         command=lambda: self.select_media("video"))
         self.video_button.pack(side="left", padx=(0, 3), pady=3)
-        self.select_media("audio")
-        self.build_extra_options(format_row)
 
         # URL input
-        self.section_label(body, f"{self.platform.upper()} {self.url_label}")
-        url_row = tk.Frame(body, bg=BG)
-        url_row.pack(fill="x", pady=(6, 20))
+        self.section_label(left, f"{self.platform.upper()} {self.url_label}")
+        url_row = tk.Frame(left, bg=t.bg)
+        url_row.pack(fill="x", pady=(6, 18))
         self.url_entry = self.make_entry(url_row)
-        HoverButton(url_row, text="Paste", font=(FONT, 10, "bold"), width=9, fg=self.accent,
-                    command=self.paste_url).pack(side="left", fill="y", padx=(8, 0))
+        self.make_button(url_row, "Paste", self.paste_url).pack(side="left", fill="y", padx=(8, 0))
 
-        self.build_folder_row(body)
+        self.build_folder_row(left)
+        self.build_action_button(left, "Download")
+        self.build_status(left)
 
-        # Extra settings stay hidden until "More options" is clicked, to keep the main screen simple
-        self.options_button = HoverButton(body, text="⚙  More options  ▾", bg=BG, hover_bg=SURFACE,
-                                          fg=MUTED, font=(FONT, 10, "bold"), padx=6, pady=4,
-                                          command=self.toggle_options)
-        self.options_button.pack(anchor="w", pady=(0, 12))
-        self.options_panel = tk.Frame(body, bg=SURFACE)
-        self.build_options(self.options_panel)
+        self.build_options(card)
+        self.select_media("audio")
 
-        self.build_action_button(body, "Download")
-        self.build_status(body)
+    def build_extra_options(self, grid):
+        """Hook for platform-specific controls in the options card, below the built-in ones (row 2)."""
 
-    def build_extra_options(self, parent):
-        """Hook for platform-specific controls next to the format toggle."""
-
-    def build_options(self, panel):
-        row = tk.Frame(panel, bg=SURFACE)
-        row.pack(fill="x", padx=16, pady=14)
-        col = self.option_column(row, "AUDIO FORMAT")
-        self.make_dropdown(col, self.audio_format, AUDIO_FORMATS, bg=SURFACE_HOVER).pack(anchor="w", pady=(6, 0))
-        col = self.option_column(row, "AUDIO QUALITY")
-        self.audio_quality_dropdown = self.make_dropdown(col, self.audio_quality, AUDIO_QUALITIES,
-                                                         bg=SURFACE_HOVER)
+    def build_options(self, card):
+        t = self.theme
+        grid = tk.Frame(card, bg=t.surface)
+        grid.pack(anchor="w")
+        cell = self.option_field(grid, "AUDIO FORMAT", 0, 0)
+        self.make_dropdown(cell, self.audio_format, AUDIO_FORMATS).pack(anchor="w", pady=(6, 0))
+        cell = self.option_field(grid, "AUDIO QUALITY", 0, 1)
+        self.audio_quality_dropdown = self.make_dropdown(cell, self.audio_quality, AUDIO_QUALITIES)
         self.audio_quality_dropdown.pack(anchor="w", pady=(6, 0))
-        col = self.option_column(row, "VIDEO QUALITY")
-        self.make_dropdown(col, self.video_quality, VIDEO_QUALITIES, bg=SURFACE_HOVER).pack(anchor="w", pady=(6, 0))
-        col = self.option_column(row, "TRIM (OPTIONAL)")
-        trim_row = tk.Frame(col, bg=SURFACE)
+        cell = self.option_field(grid, "VIDEO QUALITY", 1, 0)
+        self.make_dropdown(cell, self.video_quality, VIDEO_QUALITIES).pack(anchor="w", pady=(6, 0))
+        cell = self.option_field(grid, "TRIM (OPTIONAL)", 1, 1)
+        trim_row = tk.Frame(cell, bg=t.surface)
         trim_row.pack(anchor="w", pady=(6, 0))
         self.trim_start = self.make_time_entry(trim_row, "start")
-        tk.Label(trim_row, text="–", bg=SURFACE, fg=MUTED, font=(FONT, 10, "bold")).pack(side="left", padx=4)
+        tk.Label(trim_row, text="–", bg=t.surface, fg=t.muted, font=(FONT, 10, "bold")).pack(side="left", padx=4)
         self.trim_end = self.make_time_entry(trim_row, "end")
+        self.build_extra_options(grid)
 
-        checkbox_row = tk.Frame(panel, bg=SURFACE)
-        checkbox_row.pack(fill="x", padx=16, pady=(0, 14))
-        self.make_checkbox(checkbox_row, "Embed cover art & tags", self.embed_thumbnail).pack(side="left", padx=(0, 24))
-        self.make_checkbox(checkbox_row, "English subtitles", self.subtitles).pack(side="left", padx=(0, 24))
+        self.make_checkbox(card, "Embed cover art & tags", self.embed_thumbnail).pack(anchor="w", pady=2)
+        self.make_checkbox(card, "English subtitles", self.subtitles).pack(anchor="w", pady=2)
         if self.supports_playlists:
-            self.make_checkbox(checkbox_row, "Download whole playlist",
-                               self.whole_playlist).pack(side="left", padx=(0, 24))
+            self.make_checkbox(card, "Download whole playlist", self.whole_playlist).pack(anchor="w", pady=2)
 
         # Keep the toggle labels in sync with the chosen format and quality
         for variable in (self.audio_format, self.video_quality):
             variable.trace_add("write", lambda *_: self.update_toggle_labels())
-        self.update_toggle_labels()
 
     def make_time_entry(self, parent, placeholder):
         # Small entry that shows a grey placeholder ("start"/"end") while it's empty
-        entry = tk.Entry(parent, width=7, font=(FONT, 10, "bold"), bg=SURFACE_HOVER, fg=MUTED,
-                         insertbackground=self.accent, relief="flat", bd=0, justify="center")
+        t = self.theme
+        entry = tk.Entry(parent, width=6, font=(FONT, 10, "bold"), bg=t.surface_hover, fg=t.muted,
+                         insertbackground=t.text, relief="flat", bd=0, justify="center")
         entry.pack(side="left", ipady=7)
         entry.insert(0, placeholder)
         entry.placeholder = placeholder
@@ -449,13 +481,13 @@ class ConverterTab(BaseTab):
         def on_focus_in(_):
             if entry.get() == placeholder:
                 entry.delete(0, tk.END)
-            entry.config(fg=TEXT)
+            entry.config(fg=t.text)
 
         def on_focus_out(_):
             if not entry.get().strip():
                 entry.delete(0, tk.END)
                 entry.insert(0, placeholder)
-                entry.config(fg=MUTED)
+                entry.config(fg=t.muted)
 
         entry.bind("<FocusIn>", on_focus_in)
         entry.bind("<FocusOut>", on_focus_out)
@@ -479,11 +511,12 @@ class ConverterTab(BaseTab):
     # ---------- Actions ----------
 
     def select_media(self, media):
+        t = self.theme
         self.media.set(media)
         selected, other = ((self.audio_button, self.video_button) if media == "audio"
                            else (self.video_button, self.audio_button))
-        selected.set_colors(self.accent, self.accent_hover, self.accent_fg)
-        other.set_colors(SURFACE, SURFACE_HOVER, MUTED)
+        selected.set_colors(t.accent, t.accent_hover, t.accent_fg)
+        other.set_colors(t.surface, t.surface_hover, t.muted)
         self.update_toggle_labels()
 
     def update_toggle_labels(self):
@@ -491,22 +524,11 @@ class ConverterTab(BaseTab):
         quality = self.video_quality.get()
         self.video_button.config(text=f"▶  MP4  ·  {'Video' if quality == 'Best' else quality}")
         # Bitrate doesn't apply to lossless formats
-        if hasattr(self, "audio_quality_dropdown"):
-            lossless = self.audio_format.get() in LOSSLESS_FORMATS
-            self.audio_quality_dropdown.config(state="disabled" if lossless else "normal")
+        lossless = self.audio_format.get() in LOSSLESS_FORMATS
+        self.audio_quality_dropdown.config(state="disabled" if lossless else "normal")
 
     def output_name(self):
         return self.audio_format.get() if self.media.get() == "audio" else "MP4"
-
-    def toggle_options(self):
-        self.options_open = not self.options_open
-        if self.options_open:
-            self.options_panel.pack(fill="x", pady=(0, 18), before=self.action_button)
-            self.options_button.config(text="⚙  Fewer options  ▴")
-        else:
-            self.options_panel.pack_forget()
-            self.options_button.config(text="⚙  More options  ▾")
-        self.winfo_toplevel().fit_to_content()
 
     def paste_url(self):
         try:
@@ -659,21 +681,21 @@ class ConverterTab(BaseTab):
             self.last_folder = os.path.dirname(self.saved_files[-1]) if self.saved_files else info
             self.progress["value"] = 100
             saved = len(self.saved_files)
-            text, color = f"✓  {self.output_name()} saved successfully", SUCCESS
+            text, color = f"✓  {self.output_name()} saved successfully", self.theme.success
             if self.playlist_total or saved > 1:
                 missing = max((self.playlist_total or saved) - saved, 0)
                 if missing:
                     text = f"✓  Saved {saved} of {saved + missing} files   ·   {missing} couldn't be downloaded"
-                    color = WARNING
+                    color = self.theme.warning
                 else:
                     text = f"✓  Saved all {saved} {self.output_name()} files"
             if note:
-                text, color = f"{text}   ·   {note}", WARNING
+                text, color = f"{text}   ·   {note}", self.theme.warning
             self.set_status(text, color)
             self.open_folder_button.pack(side="right")
         else:
             self.progress["value"] = 0
-            self.set_status("✕  Download failed", ERROR)
+            self.set_status("✕  Download failed", self.theme.error)
             messagebox.showerror("Error", f"An error occurred while downloading the {self.output_name()}: "
                                           f"{self.friendly_error(info)}")
 
@@ -682,7 +704,7 @@ class ConverterTab(BaseTab):
             return
         url = self.url_entry.get().strip()
         if not url:
-            self.set_status(f"Please enter a {self.platform} URL.", ERROR)
+            self.set_status(f"Please enter a {self.platform} URL.", self.theme.error)
             self.url_entry.focus_set()
             return
         folder_path = self.checked_folder()
@@ -691,16 +713,15 @@ class ConverterTab(BaseTab):
         try:
             self.trim_range()
         except ValueError as e:
-            self.set_status(str(e), ERROR)
-            if not self.options_open:
-                self.toggle_options()
+            self.set_status(str(e), self.theme.error)
+            self.trim_start.focus_set()
             return
 
         self.set_running(True, "Downloading…")
         if self.trim_range():
             self.start_busy("Downloading the selected part…")
         else:
-            self.set_status("Starting download…", self.accent)
+            self.set_status("Starting download…", self.theme.text)
 
         ydl_opts = self.build_ydl_options(folder_path)
         threading.Thread(target=self.run_download, args=(url, folder_path, ydl_opts), daemon=True).start()
@@ -715,13 +736,10 @@ class InstagramTab(ConverterTab):
     file_name = '%(title)s [%(id)s]'
     browsers = ["None", "Firefox", "Chrome", "Edge", "Brave", "Opera"]
 
-    def build_extra_options(self, parent):
+    def build_extra_options(self, grid):
         self.browser = tk.StringVar(value="None")
-
-        col = tk.Frame(parent, bg=BG)
-        col.pack(side="right", anchor="n")
-        self.section_label(col, "USE LOGIN FROM")
-        self.make_dropdown(col, self.browser, self.browsers, size=11, pady=11).pack(anchor="w", pady=(6, 0))
+        cell = self.option_field(grid, "USE LOGIN FROM", 2, 0)
+        self.make_dropdown(cell, self.browser, self.browsers).pack(anchor="w", pady=(6, 0))
 
     def extra_ydl_options(self):
         opts = {
@@ -780,8 +798,8 @@ class TikTokTab(ConverterTab):
 class LocalFileTab(BaseTab):
     """Converts audio and video files that are already on the computer with FFmpeg. Nothing is downloaded."""
 
-    def __init__(self, master, accent, accent_hover, accent_fg):
-        super().__init__(master, "Files", accent, accent_hover, accent_fg)
+    def __init__(self, master, theme):
+        super().__init__(master, "Files", theme)
         self.files = []
         self.output_format = tk.StringVar(value="MP3")
         self.audio_quality = tk.StringVar(value="192 kbps")
@@ -791,41 +809,38 @@ class LocalFileTab(BaseTab):
         self.build()
 
     def build(self):
-        body = tk.Frame(self, bg=BG)
-        body.pack(fill="both", expand=True, padx=40, pady=(22, 24))
+        t = self.theme
+        left, card = self.build_layout("Local File Converter",
+                                       "Convert audio and video files on your computer. Nothing is downloaded.",
+                                       "Output")
 
-        self.build_header(body, "Local File Converter",
-                          "Convert audio and video files on your computer. Nothing is downloaded.")
+        self.section_label(left, "FILES")
+        files_row = tk.Frame(left, bg=t.bg)
+        files_row.pack(fill="x", pady=(6, 18))
+        self.files_entry = self.make_entry(files_row)
+        self.files_entry.config(state="readonly", cursor="hand2")
+        self.files_entry.bind("<Button-1>", lambda e: self.choose_files())
+        self.make_button(files_row, "Choose", self.choose_files).pack(side="left", fill="y", padx=(8, 0))
 
-        options_row = tk.Frame(body, bg=BG)
-        options_row.pack(fill="x", pady=(0, 20))
-        col = self.option_column(options_row, "CONVERT TO")
-        self.make_dropdown(col, self.output_format, AUDIO_FORMATS + VIDEO_CONTAINERS,
-                           width=12, size=11, pady=11).pack(anchor="w", pady=(6, 0))
-        col = self.option_column(options_row, "AUDIO QUALITY")
-        self.audio_quality_dropdown = self.make_dropdown(col, self.audio_quality, AUDIO_QUALITIES,
-                                                         width=12, size=11, pady=11)
+        self.build_folder_row(left)
+        self.build_action_button(left, "Convert")
+        self.build_status(left)
+
+        grid = tk.Frame(card, bg=t.surface)
+        grid.pack(anchor="w")
+        cell = self.option_field(grid, "CONVERT TO", 0, 0)
+        self.make_dropdown(cell, self.output_format, AUDIO_FORMATS + VIDEO_CONTAINERS).pack(anchor="w", pady=(6, 0))
+        cell = self.option_field(grid, "AUDIO QUALITY", 0, 1)
+        self.audio_quality_dropdown = self.make_dropdown(cell, self.audio_quality, AUDIO_QUALITIES)
         self.audio_quality_dropdown.pack(anchor="w", pady=(6, 0))
-        col = self.option_column(options_row, "VIDEO SIZE")
-        self.video_size_dropdown = self.make_dropdown(col, self.video_size, VIDEO_SIZES,
-                                                      width=12, size=11, pady=11)
+        cell = self.option_field(grid, "VIDEO SIZE", 1, 0)
+        self.video_size_dropdown = self.make_dropdown(cell, self.video_size, VIDEO_SIZES)
         self.video_size_dropdown.pack(anchor="w", pady=(6, 0))
+        tk.Label(card, text="New files are saved next to the originals by default and never overwrite "
+                            "anything.", bg=t.surface, fg=t.muted, font=(FONT, 9), justify="left",
+                 wraplength=250).pack(anchor="w", pady=(4, 0))
         self.output_format.trace_add("write", lambda *_: self.update_option_states())
         self.update_option_states()
-
-        self.section_label(body, "FILES")
-        files_row = tk.Frame(body, bg=BG)
-        files_row.pack(fill="x", pady=(6, 20))
-        self.files_entry = self.make_entry(files_row)
-        self.files_entry.config(state="readonly", readonlybackground=SURFACE, cursor="hand2")
-        self.files_entry.bind("<Button-1>", lambda e: self.choose_files())
-        HoverButton(files_row, text="Choose", font=(FONT, 10, "bold"), width=9, fg=self.accent,
-                    command=self.choose_files).pack(side="left", fill="y", padx=(8, 0))
-
-        self.build_folder_row(body)
-        tk.Frame(body, bg=BG, height=14).pack()
-        self.build_action_button(body, "Convert")
-        self.build_status(body)
 
     def update_option_states(self):
         fmt = self.output_format.get()
@@ -857,7 +872,7 @@ class LocalFileTab(BaseTab):
         if self.running:
             return
         if not self.files:
-            self.set_status("Please choose one or more files to convert.", ERROR)
+            self.set_status("Please choose one or more files to convert.", self.theme.error)
             return
         folder_path = self.checked_folder()
         if not folder_path:
@@ -921,15 +936,15 @@ class LocalFileTab(BaseTab):
             self.progress["value"] = 100
             if failed:
                 self.set_status(f"✓  Converted {len(converted)} of {total} files   ·   "
-                                f"{len(failed)} failed", WARNING)
+                                f"{len(failed)} failed", self.theme.warning)
             elif total > 1:
-                self.set_status(f"✓  Converted all {total} files to {output_format}", SUCCESS)
+                self.set_status(f"✓  Converted all {total} files to {output_format}", self.theme.success)
             else:
-                self.set_status(f"✓  Converted to {output_format}", SUCCESS)
+                self.set_status(f"✓  Converted to {output_format}", self.theme.success)
             self.open_folder_button.pack(side="right")
         else:
             self.progress["value"] = 0
-            self.set_status("✕  Conversion failed", ERROR)
+            self.set_status("✕  Conversion failed", self.theme.error)
         if failed:
             messagebox.showerror("Error", "These files couldn't be converted:\n\n" + "\n".join(failed))
 
@@ -942,27 +957,57 @@ class LocalFileTab(BaseTab):
                 os.remove(self.current_target)
 
 
+class SidebarItem(tk.Frame):
+    """One sidebar entry: an indicator bar, the tab's icon in its own color, and its name."""
+
+    def __init__(self, master, icon, text, icon_color, command):
+        super().__init__(master, cursor="hand2")
+        self.theme = None
+        self.active = False
+        self.indicator = tk.Frame(self, width=4)
+        self.indicator.pack(side="left", fill="y")
+        self.icon = tk.Label(self, text=icon, fg=icon_color, font=(FONT, 13, "bold"), width=2)
+        self.icon.pack(side="left", padx=(14, 4), pady=9)
+        self.label = tk.Label(self, text=text, font=(FONT, 11, "bold"), anchor="w")
+        self.label.pack(side="left", fill="x", expand=True)
+        for widget in (self, self.icon, self.label):
+            widget.bind("<Button-1>", lambda e: command())
+            widget.bind("<Enter>", lambda e: self.paint(hover=True))
+            widget.bind("<Leave>", lambda e: self.paint())
+
+    def set_style(self, theme, active):
+        self.theme, self.active = theme, active
+        self.paint()
+
+    def paint(self, hover=False):
+        t = self.theme
+        bg = t.surface if self.active or hover else t.bg
+        for widget in (self, self.icon, self.label):
+            widget.config(bg=bg)
+        self.label.config(fg=t.text if self.active else t.muted)
+        self.indicator.config(bg=t.accent if self.active else bg)
+
+
 class App(tk.Tk):
+    window_width = 1020
+    sidebar_width = 190
+
     def __init__(self):
         super().__init__()
         self.title("YouTube, Instagram & TikTok Converter")
         self.resizable(False, False)
         self.overrideredirect(True)
         self.iconbitmap("./images/app_logo.ico")
-        self.window_width = 720
-        self.window_height = 640
-        self.x = (self.winfo_screenwidth() // 2) - (self.window_width // 2)
-        self.y = (self.winfo_screenheight() // 2) - (self.window_height // 2)
-        self.geometry(f"{self.window_width}x{self.window_height}+{self.x}+{self.y}")
-        self.configure(bg=ACCENT)  # Shows as a 1px border around the window
-
         ttk.Style(self).theme_use("clam")
 
-        self.root_frame = tk.Frame(self, bg=BG)
+        # The 1px gap around root_frame shows the window's background as a border
+        self.root_frame = tk.Frame(self)
         self.root_frame.pack(fill="both", expand=True, padx=1, pady=1)
 
         self.build_title_bar()
-        self.build_tabs()
+        self.build_body()
+        self.show_tab("YouTube")
+        self.place_window()
         self.protocol("WM_DELETE_WINDOW", self.close)  # e.g. closing it from the taskbar
 
         self.bind("<Return>", lambda e: self.current_tab.start())
@@ -972,86 +1017,103 @@ class App(tk.Tk):
     # ---------- UI construction ----------
 
     def build_title_bar(self):
-        bar = tk.Frame(self.root_frame, bg=SURFACE, height=40)
-        bar.pack(fill="x")
-        bar.pack_propagate(False)
+        self.title_bar = tk.Frame(self.root_frame, height=40)
+        self.title_bar.pack(fill="x")
+        self.title_bar.pack_propagate(False)
 
+        self.logo_label = None
         try:
             logo = tk.PhotoImage(file="./images/app_logo.png")
             self.logo_image = logo.subsample(max(1, logo.width() // 28))
-            tk.Label(bar, image=self.logo_image, bg=SURFACE).pack(side="left", padx=(12, 6))
+            self.logo_label = tk.Label(self.title_bar, image=self.logo_image)
+            self.logo_label.pack(side="left", padx=(12, 6))
         except tk.TclError:
             pass
 
-        title = tk.Label(bar, text="Media Converter", bg=SURFACE, fg=TEXT, font=(FONT, 10, "bold"))
-        title.pack(side="left")
+        self.title_label = tk.Label(self.title_bar, text="Media Converter", font=(FONT, 10, "bold"))
+        self.title_label.pack(side="left")
 
-        close_btn = HoverButton(bar, text="✕", bg=SURFACE, hover_bg="#C0392B", fg=TEXT,
-                                font=(FONT, 11), width=4, command=self.close)
-        close_btn.pack(side="right", fill="y")
-        min_btn = HoverButton(bar, text="—", bg=SURFACE, hover_bg=SURFACE_HOVER, fg=TEXT,
-                              font=(FONT, 10), width=4, command=self.minimize)
-        min_btn.pack(side="right", fill="y")
+        self.close_button = HoverButton(self.title_bar, bg="white", hover_bg="#E81123", fg="black", text="✕",
+                                        font=(FONT, 11), width=4, command=self.close)
+        self.close_button.pack(side="right", fill="y")
+        self.minimize_button = HoverButton(self.title_bar, bg="white", hover_bg="white", fg="black", text="—",
+                                           font=(FONT, 10), width=4, command=self.minimize)
+        self.minimize_button.pack(side="right", fill="y")
 
         # Let the user drag the borderless window around by its title bar
-        for widget in (bar, title):
+        for widget in (self.title_bar, self.title_label):
             widget.bind("<ButtonPress-1>", self.start_move)
             widget.bind("<B1-Motion>", self.do_move)
 
-    def build_tabs(self):
-        tab_bar = tk.Frame(self.root_frame, bg=BG)
-        tab_bar.pack(fill="x", padx=40, pady=(14, 0))
-        tk.Frame(self.root_frame, bg=SURFACE_HOVER, height=1).pack(fill="x", padx=40)
+    def build_body(self):
+        self.lines = [tk.Frame(self.root_frame, height=1)]
+        self.lines[0].pack(fill="x")
+        main = tk.Frame(self.root_frame)
+        main.pack(fill="both", expand=True)
 
-        content = tk.Frame(self.root_frame, bg=BG)
-        content.pack(fill="both", expand=True)
+        self.sidebar = tk.Frame(main, width=self.sidebar_width)
+        self.sidebar.pack(side="left", fill="y")
+        self.sidebar.pack_propagate(False)
+        self.lines.append(tk.Frame(main, width=1))
+        self.lines[1].pack(side="left", fill="y")
 
+        # All tabs share one grid cell and the active one is raised, so the window keeps its size
+        content = tk.Frame(main)
+        content.pack(side="left", fill="both", expand=True)
+        content.grid_rowconfigure(0, weight=1)
+        content.grid_columnconfigure(0, weight=1)
         self.tabs = {
-            "YouTube": ConverterTab(content, "YouTube", ACCENT, ACCENT_HOVER, BG),
-            "Instagram": InstagramTab(content, "Instagram", IG_ACCENT, IG_ACCENT_HOVER, TEXT),
-            "TikTok": TikTokTab(content, "TikTok", TT_ACCENT, TT_ACCENT_HOVER, BG),
-            "Files": LocalFileTab(content, FILES_ACCENT, FILES_ACCENT_HOVER, BG),
+            "YouTube": ConverterTab(content, "YouTube", YOUTUBE_THEME),
+            "Instagram": InstagramTab(content, "Instagram", INSTAGRAM_THEME),
+            "TikTok": TikTokTab(content, "TikTok", TIKTOK_THEME),
+            "Files": LocalFileTab(content, FILES_THEME),
         }
+        for tab in self.tabs.values():
+            tab.grid(row=0, column=0, sticky="nsew")
+
         icons = {"YouTube": "▶", "Instagram": "◎", "TikTok": "♪", "Files": "⇄"}
-
-        self.tab_buttons = {}
-        for name in self.tabs:
-            holder = tk.Frame(tab_bar, bg=BG)
-            holder.pack(side="left", padx=(0, 6))
-            button = HoverButton(holder, text=f"{icons[name]}  {name}", bg=BG, hover_bg=SURFACE,
-                                 fg=MUTED, font=(FONT, 11, "bold"), padx=16, pady=6,
-                                 command=lambda n=name: self.show_tab(n))
-            button.pack()
-            underline = tk.Frame(holder, bg=BG, height=3)
-            underline.pack(fill="x")
-            self.tab_buttons[name] = (button, underline)
-
-        self.show_tab("YouTube")
+        self.sidebar_headings = []
+        self.sidebar_items = {}
+        for name, tab in self.tabs.items():
+            if name in ("YouTube", "Files"):
+                heading = tk.Label(self.sidebar, text="DOWNLOAD" if name == "YouTube" else "CONVERT",
+                                   font=(FONT, 8, "bold"))
+                heading.pack(anchor="w", padx=18, pady=(18, 6))
+                self.sidebar_headings.append(heading)
+            item = SidebarItem(self.sidebar, icons[name], name, tab.theme.highlight,
+                               command=lambda n=name: self.show_tab(n))
+            item.pack(fill="x")
+            self.sidebar_items[name] = item
 
     def show_tab(self, name):
-        for tab_name, (button, underline) in self.tab_buttons.items():
-            tab = self.tabs[tab_name]
-            if tab_name == name:
-                button.set_colors(BG, SURFACE, tab.accent)
-                underline.config(bg=tab.accent)
-                tab.pack(fill="both", expand=True)
-            else:
-                button.set_colors(BG, SURFACE, MUTED)
-                underline.config(bg=BG)
-                tab.pack_forget()
         self.current_tab = self.tabs[name]
-        self.configure(bg=self.current_tab.accent)  # Window border follows the active tab's color
-        self.fit_to_content()
+        self.current_tab.tkraise()
+        theme = self.current_tab.theme
+        # The window frame, title bar and sidebar take on the active tab's colors
+        self.configure(bg=theme.accent)
+        for widget in (self.root_frame, self.title_bar, self.title_label, self.sidebar, *self.sidebar_headings):
+            widget.config(bg=theme.bg)
+        if self.logo_label:
+            self.logo_label.config(bg=theme.bg)
+        self.title_label.config(fg=theme.text)
+        for heading in self.sidebar_headings:
+            heading.config(fg=theme.muted)
+        for line in self.lines:
+            line.config(bg=theme.surface_hover)
+        self.minimize_button.set_colors(theme.bg, theme.surface_hover, theme.text)
+        self.close_button.set_colors(theme.bg, "#E81123", theme.text)
+        for item_name, item in self.sidebar_items.items():
+            item.set_style(theme, item_name == name)
 
-    def fit_to_content(self):
-        # Resize the window to the active tab, e.g. when its options panel opens or closes
+    def place_window(self):
+        # Size the window to its content and center it in the screen's usable area (above the taskbar)
         self.update_idletasks()
         height = self.root_frame.winfo_reqheight() + 2
-        # Move the window up if it would grow past the bottom of the screen or under the taskbar
         work_area = ctypes.wintypes.RECT()
         ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work_area), 0)  # SPI_GETWORKAREA
-        y = max(work_area.top, min(self.winfo_y(), work_area.bottom - height))
-        self.geometry(f"{self.window_width}x{height}+{self.winfo_x()}+{y}")
+        x = work_area.left + max(0, (work_area.right - work_area.left - self.window_width) // 2)
+        y = work_area.top + max(0, (work_area.bottom - work_area.top - height) // 2)
+        self.geometry(f"{self.window_width}x{height}+{x}+{y}")
 
     # ---------- Window behaviour ----------
 
