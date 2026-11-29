@@ -2,7 +2,9 @@ import ctypes
 import ctypes.wintypes
 import math
 import os
+import json
 import re
+import subprocess
 import threading
 import tkinter as tk
 from tkinter import ttk
@@ -28,6 +30,8 @@ IG_ACCENT = "#E1306C"
 IG_ACCENT_HOVER = "#F0568A"
 TT_ACCENT = "#25F4EE"
 TT_ACCENT_HOVER = "#7DF9F5"
+FILES_ACCENT = "#A78BFA"
+FILES_ACCENT_HOVER = "#C4B5FD"
 
 FONT = "Segoe UI"
 
@@ -35,6 +39,15 @@ AUDIO_FORMATS = ["MP3", "M4A", "WAV", "FLAC", "Opus"]
 LOSSLESS_FORMATS = {"WAV", "FLAC"}
 AUDIO_QUALITIES = ["320 kbps", "256 kbps", "192 kbps", "128 kbps"]
 VIDEO_QUALITIES = ["Best", "2160p", "1440p", "1080p", "720p", "480p", "360p"]
+VIDEO_CONTAINERS = ["MP4", "MKV", "MOV", "WebM"]
+VIDEO_SIZES = ["Original", "1080p", "720p", "480p"]
+MEDIA_FILE_TYPES = [
+    ("Audio and video files", "*.mp4 *.mkv *.mov *.avi *.webm *.flv *.wmv *.m4v *.mpg *.mpeg *.3gp "
+                              "*.mp3 *.m4a *.wav *.flac *.ogg *.opus *.aac *.wma *.aiff"),
+    ("All files", "*.*"),
+]
+
+FFMPEG_DIR = "C:/ffmpeg/bin"
 
 
 class HoverButton(tk.Button):
@@ -76,6 +89,66 @@ def time_label(seconds):
     return f"{hours}h{minutes:02d}m{secs:02d}s" if hours else f"{minutes}m{secs:02d}s"
 
 
+def probe_media(path):
+    """Duration and which kinds of tracks a local file has, using ffprobe."""
+    result = subprocess.run(
+        [f"{FFMPEG_DIR}/ffprobe.exe", "-v", "error", "-show_entries",
+         "format=duration:stream=codec_type:stream_disposition=attached_pic", "-of", "json", path],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        creationflags=subprocess.CREATE_NO_WINDOW)
+    if result.returncode != 0:
+        raise ValueError("isn't an audio or video file FFmpeg can read")
+    data = json.loads(result.stdout)
+    streams = data.get("streams", [])
+    return {
+        "duration": float(data.get("format", {}).get("duration") or 0),
+        "has_audio": any(s.get("codec_type") == "audio" for s in streams),
+        # Cover art inside an MP3 shows up as a video stream, but isn't a real video
+        "has_video": any(s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+                         for s in streams),
+    }
+
+
+def ffmpeg_args(output_format, audio_kbps, max_size):
+    """FFmpeg encoding arguments for one of the local converter's output formats."""
+    audio_codecs = {"MP3": "libmp3lame", "M4A": "aac", "WAV": "pcm_s16le", "FLAC": "flac", "Opus": "libopus"}
+    if output_format in audio_codecs:
+        args = ["-vn", "-sn", "-dn", "-c:a", audio_codecs[output_format]]
+        if output_format not in LOSSLESS_FORMATS:
+            args += ["-b:a", f"{audio_kbps}k"]
+        return args
+
+    # H.264 and VP9 need even dimensions. With a size limit, cap the shorter side (so "720p" works
+    # for portrait videos too) and never upscale.
+    if max_size:
+        scale = (f"scale='if(gte(iw,ih),-2,trunc(min(iw,{max_size})/2)*2)'"
+                 f":'if(gte(iw,ih),trunc(min(ih,{max_size})/2)*2,-2)'")
+    else:
+        scale = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    # Subtitle and data tracks are dropped, since most can't be converted between containers
+    args = ["-vf", scale, "-sn", "-dn"]
+    if output_format == "WebM":
+        args += ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1", "-deadline", "good",
+                 "-cpu-used", "4", "-c:a", "libopus", "-b:a", f"{audio_kbps}k"]
+    else:
+        # H.264 + AAC plays almost everywhere
+        args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", "-b:a", f"{audio_kbps}k"]
+        if output_format in ("MP4", "MOV"):
+            args += ["-movflags", "+faststart"]
+    return args
+
+
+def unique_path(folder, base, ext):
+    """A path in folder that doesn't exist yet, adding " (1)", " (2)", ... if needed."""
+    path = os.path.join(folder, f"{base}.{ext}")
+    number = 1
+    while os.path.exists(path):
+        path = os.path.join(folder, f"{base} ({number}).{ext}")
+        number += 1
+    return path
+
+
 class ErrorLog:
     """yt-dlp logger that keeps error messages, so failures inside a playlist can still be reported."""
 
@@ -114,6 +187,9 @@ class BaseTab(tk.Frame):
     def start(self):
         """The tab's main action, run by its big button and the Enter key."""
         raise NotImplementedError
+
+    def stop(self):
+        """Hook to clean up background work when the app closes."""
 
     # ---------- Shared sections ----------
 
@@ -474,7 +550,7 @@ class ConverterTab(BaseTab):
     def build_ydl_options(self, folder_path):
         # Built on the main thread, since Tk variables shouldn't be read from the download thread
         ydl_opts = {
-            'ffmpeg_location': 'C:/ffmpeg/bin',
+            'ffmpeg_location': FFMPEG_DIR,
             'socket_timeout': 30,
             'retries': 10,
             'fragment_retries': 10,
@@ -701,6 +777,171 @@ class TikTokTab(ConverterTab):
         return message
 
 
+class LocalFileTab(BaseTab):
+    """Converts audio and video files that are already on the computer with FFmpeg. Nothing is downloaded."""
+
+    def __init__(self, master, accent, accent_hover, accent_fg):
+        super().__init__(master, "Files", accent, accent_hover, accent_fg)
+        self.files = []
+        self.output_format = tk.StringVar(value="MP3")
+        self.audio_quality = tk.StringVar(value="192 kbps")
+        self.video_size = tk.StringVar(value="Original")
+        self.process = None
+        self.current_target = None
+        self.build()
+
+    def build(self):
+        body = tk.Frame(self, bg=BG)
+        body.pack(fill="both", expand=True, padx=40, pady=(22, 24))
+
+        self.build_header(body, "Local File Converter",
+                          "Convert audio and video files on your computer. Nothing is downloaded.")
+
+        options_row = tk.Frame(body, bg=BG)
+        options_row.pack(fill="x", pady=(0, 20))
+        col = self.option_column(options_row, "CONVERT TO")
+        self.make_dropdown(col, self.output_format, AUDIO_FORMATS + VIDEO_CONTAINERS,
+                           width=12, size=11, pady=11).pack(anchor="w", pady=(6, 0))
+        col = self.option_column(options_row, "AUDIO QUALITY")
+        self.audio_quality_dropdown = self.make_dropdown(col, self.audio_quality, AUDIO_QUALITIES,
+                                                         width=12, size=11, pady=11)
+        self.audio_quality_dropdown.pack(anchor="w", pady=(6, 0))
+        col = self.option_column(options_row, "VIDEO SIZE")
+        self.video_size_dropdown = self.make_dropdown(col, self.video_size, VIDEO_SIZES,
+                                                      width=12, size=11, pady=11)
+        self.video_size_dropdown.pack(anchor="w", pady=(6, 0))
+        self.output_format.trace_add("write", lambda *_: self.update_option_states())
+        self.update_option_states()
+
+        self.section_label(body, "FILES")
+        files_row = tk.Frame(body, bg=BG)
+        files_row.pack(fill="x", pady=(6, 20))
+        self.files_entry = self.make_entry(files_row)
+        self.files_entry.config(state="readonly", readonlybackground=SURFACE, cursor="hand2")
+        self.files_entry.bind("<Button-1>", lambda e: self.choose_files())
+        HoverButton(files_row, text="Choose", font=(FONT, 10, "bold"), width=9, fg=self.accent,
+                    command=self.choose_files).pack(side="left", fill="y", padx=(8, 0))
+
+        self.build_folder_row(body)
+        tk.Frame(body, bg=BG, height=14).pack()
+        self.build_action_button(body, "Convert")
+        self.build_status(body)
+
+    def update_option_states(self):
+        fmt = self.output_format.get()
+        # Bitrate doesn't apply to lossless audio, and size only applies to video
+        self.audio_quality_dropdown.config(state="disabled" if fmt in LOSSLESS_FORMATS else "normal")
+        self.video_size_dropdown.config(state="normal" if fmt in VIDEO_CONTAINERS else "disabled")
+
+    def choose_files(self):
+        if self.running:
+            return
+        files = filedialog.askopenfilenames(title="Choose files to convert", filetypes=MEDIA_FILE_TYPES)
+        if not files:
+            return
+        self.files = list(files)
+        names = [os.path.basename(f) for f in self.files]
+        text = names[0] if len(names) == 1 else f"{len(names)} files: {', '.join(names)}"
+        self.files_entry.config(state="normal")
+        self.files_entry.delete(0, tk.END)
+        self.files_entry.insert(0, text)
+        self.files_entry.config(state="readonly")
+        # Save next to the originals by default
+        self.folder_path_entry.delete(0, tk.END)
+        self.folder_path_entry.insert(0, os.path.dirname(self.files[0]))
+        self.open_folder_button.pack_forget()
+        self.progress["value"] = 0
+        self.set_status(f"{len(names)} file{'s' if len(names) > 1 else ''} ready to convert")
+
+    def start(self):
+        if self.running:
+            return
+        if not self.files:
+            self.set_status("Please choose one or more files to convert.", ERROR)
+            return
+        folder_path = self.checked_folder()
+        if not folder_path:
+            return
+        size = self.video_size.get()
+        args = ffmpeg_args(self.output_format.get(), self.audio_quality.get().split()[0],
+                           None if size == "Original" else int(size[:-1]))
+        self.set_running(True, "Converting…")
+        threading.Thread(target=self.run_conversion,
+                         args=(list(self.files), folder_path, self.output_format.get(), args),
+                         daemon=True).start()
+
+    def run_conversion(self, files, folder_path, output_format, args):
+        converted, failed = [], []
+        for index, path in enumerate(files):
+            name = os.path.basename(path)
+            prefix = f"File {index + 1} of {len(files)}   ·   " if len(files) > 1 else ""
+            try:
+                self.convert_file(path, folder_path, output_format, args, index, len(files), prefix)
+                converted.append(self.current_target)
+            except (ValueError, OSError) as e:
+                failed.append(f"{name}: {e}")
+        self.current_target = None
+        self.after(0, self.conversion_finished, converted, failed, len(files), output_format)
+
+    def convert_file(self, path, folder_path, output_format, args, index, count, prefix):
+        name = os.path.basename(path)
+        info = probe_media(path)
+        if output_format in VIDEO_CONTAINERS and not info["has_video"]:
+            raise ValueError("has no video, so choose an audio format for it")
+        if output_format not in VIDEO_CONTAINERS and not info["has_audio"]:
+            raise ValueError("has no audio to convert")
+
+        # Never overwrite anything, including the original when converting to the same format
+        base = os.path.splitext(name)[0]
+        self.current_target = unique_path(folder_path, base, output_format.lower())
+        self.process = subprocess.Popen(
+            [f"{FFMPEG_DIR}/ffmpeg.exe", "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+             "-i", path, *args, "-progress", "pipe:1", "-nostats", self.current_target],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW)
+
+        # FFmpeg reports how far it got as "out_time_us=<microseconds>" lines
+        for line in self.process.stdout:
+            key, _, value = line.strip().partition("=")
+            if key == "out_time_us" and value.isdigit() and info["duration"]:
+                file_percent = min(int(value) / 1_000_000 / info["duration"], 1)
+                overall = (index + file_percent) / count * 100
+                self.after(0, self.update_progress, overall,
+                           f"{prefix}Converting {name}…   {file_percent * 100:.0f}%")
+        errors = self.process.stderr.read().strip()
+        if self.process.wait() != 0:
+            if os.path.exists(self.current_target):
+                os.remove(self.current_target)
+            raise ValueError(errors.splitlines()[-1] if errors else "FFmpeg couldn't convert it")
+
+    def conversion_finished(self, converted, failed, total, output_format):
+        self.set_running(False)
+        if converted:
+            self.last_folder = os.path.dirname(converted[-1])
+            self.progress["value"] = 100
+            if failed:
+                self.set_status(f"✓  Converted {len(converted)} of {total} files   ·   "
+                                f"{len(failed)} failed", WARNING)
+            elif total > 1:
+                self.set_status(f"✓  Converted all {total} files to {output_format}", SUCCESS)
+            else:
+                self.set_status(f"✓  Converted to {output_format}", SUCCESS)
+            self.open_folder_button.pack(side="right")
+        else:
+            self.progress["value"] = 0
+            self.set_status("✕  Conversion failed", ERROR)
+        if failed:
+            messagebox.showerror("Error", "These files couldn't be converted:\n\n" + "\n".join(failed))
+
+    def stop(self):
+        # Don't leave FFmpeg running, or a half-written file behind, when the app closes
+        if self.process and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+            if self.current_target and os.path.exists(self.current_target):
+                os.remove(self.current_target)
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -722,6 +963,7 @@ class App(tk.Tk):
 
         self.build_title_bar()
         self.build_tabs()
+        self.protocol("WM_DELETE_WINDOW", self.close)  # e.g. closing it from the taskbar
 
         self.bind("<Return>", lambda e: self.current_tab.start())
         self.bind("<Map>", self.on_restore)
@@ -745,7 +987,7 @@ class App(tk.Tk):
         title.pack(side="left")
 
         close_btn = HoverButton(bar, text="✕", bg=SURFACE, hover_bg="#C0392B", fg=TEXT,
-                                font=(FONT, 11), width=4, command=self.destroy)
+                                font=(FONT, 11), width=4, command=self.close)
         close_btn.pack(side="right", fill="y")
         min_btn = HoverButton(bar, text="—", bg=SURFACE, hover_bg=SURFACE_HOVER, fg=TEXT,
                               font=(FONT, 10), width=4, command=self.minimize)
@@ -768,8 +1010,9 @@ class App(tk.Tk):
             "YouTube": ConverterTab(content, "YouTube", ACCENT, ACCENT_HOVER, BG),
             "Instagram": InstagramTab(content, "Instagram", IG_ACCENT, IG_ACCENT_HOVER, TEXT),
             "TikTok": TikTokTab(content, "TikTok", TT_ACCENT, TT_ACCENT_HOVER, BG),
+            "Files": LocalFileTab(content, FILES_ACCENT, FILES_ACCENT_HOVER, BG),
         }
-        icons = {"YouTube": "▶", "Instagram": "◎", "TikTok": "♪"}
+        icons = {"YouTube": "▶", "Instagram": "◎", "TikTok": "♪", "Files": "⇄"}
 
         self.tab_buttons = {}
         for name in self.tabs:
@@ -811,6 +1054,11 @@ class App(tk.Tk):
         self.geometry(f"{self.window_width}x{height}+{self.winfo_x()}+{y}")
 
     # ---------- Window behaviour ----------
+
+    def close(self):
+        for tab in self.tabs.values():
+            tab.stop()
+        self.destroy()
 
     def start_move(self, event):
         self.drag_x = event.x_root - self.winfo_x()
