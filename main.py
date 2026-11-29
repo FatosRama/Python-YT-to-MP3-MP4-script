@@ -76,6 +76,7 @@ class ConverterTab(tk.Frame):
 
     url_label = "URL"
     supports_playlists = True
+    file_name = '%(title)s'  # yt-dlp output template, without the folder or extension
 
     def __init__(self, master, platform, accent, accent_hover, accent_fg):
         super().__init__(master, bg=BG)
@@ -343,7 +344,6 @@ class ConverterTab(tk.Frame):
         # Built on the main thread, since Tk variables shouldn't be read from the download thread
         ydl_opts = {
             'ffmpeg_location': 'C:/ffmpeg/bin',
-            'outtmpl': f'{folder_path}/%(title)s.%(ext)s',
             'socket_timeout': 30,
             'retries': 10,
             'fragment_retries': 10,
@@ -397,16 +397,18 @@ class ConverterTab(tk.Frame):
                 ydl_opts['writethumbnail'] = True
                 ydl_opts['postprocessors'].append({'key': 'EmbedThumbnail', 'already_have_thumbnail': False})
 
+        folder, name = folder_path, self.file_name
         if self.supports_playlists:
             # For links like watch?v=...&list=..., only download the playlist when asked to
             ydl_opts['noplaylist'] = not self.whole_playlist.get()
             if self.whole_playlist.get():
                 # Each playlist gets its own folder of numbered files, and an unavailable video
                 # doesn't stop the rest from downloading
-                ydl_opts['outtmpl'] = (f'{folder_path}/%(playlist_title|)s/'
-                                       f'%(playlist_index&{{:03d}} - |)s%(title)s.%(ext)s')
+                folder = f'{folder_path}/%(playlist_title|)s'
+                name = f'%(playlist_index&{{:03d}} - |)s{name}'
                 ydl_opts['ignoreerrors'] = True
-        ydl_opts.update(self.extra_ydl_options(folder_path))
+        ydl_opts['outtmpl'] = f'{folder}/{name}.%(ext)s'
+        ydl_opts.update(self.extra_ydl_options())
         return ydl_opts
 
     def run_download(self, url, folder_path, ydl_opts):
@@ -428,7 +430,7 @@ class ConverterTab(tk.Frame):
             note = "subtitles couldn't be downloaded" if subtitles_failed else ""
             self.after(0, self.download_finished, True, folder_path, note)
 
-    def extra_ydl_options(self, folder_path):
+    def extra_ydl_options(self):
         """Hook for platform-specific yt-dlp options, applied on top of the defaults."""
         return {}
 
@@ -498,6 +500,8 @@ class InstagramTab(ConverterTab):
 
     url_label = "REEL URL"
     supports_playlists = False
+    # Instagram titles are all "Video by <user>", so add the post ID to keep names unique
+    file_name = '%(title)s [%(id)s]'
     browsers = ["None", "Firefox", "Chrome", "Edge", "Brave", "Opera"]
 
     def build_extra_options(self, parent):
@@ -508,10 +512,8 @@ class InstagramTab(ConverterTab):
         self.section_label(col, "USE LOGIN FROM")
         self.make_dropdown(col, self.browser, self.browsers, size=11, pady=11).pack(anchor="w", pady=(6, 0))
 
-    def extra_ydl_options(self, folder_path):
+    def extra_ydl_options(self):
         opts = {
-            # Instagram titles are all "Video by <user>", so add the post ID to keep names unique
-            'outtmpl': f'{folder_path}/%(title)s [%(id)s].%(ext)s',
             # Some reels have no sound: audio should fail clearly, MP4 can still save the silent video
             'format': ('bestaudio/best[acodec!=none]' if self.media.get() == "audio"
                        else 'bestvideo*+bestaudio/best'),
@@ -540,11 +542,11 @@ class TikTokTab(ConverterTab):
 
     url_label = "VIDEO URL"
     supports_playlists = False
+    # Captions can be very long, so trim the title and add the video ID to keep names unique
+    file_name = '%(uploader)s - %(title).60B [%(id)s]'
 
-    def extra_ydl_options(self, folder_path):
+    def extra_ydl_options(self):
         return {
-            # Captions can be very long, so trim the title and add the video ID to keep names unique
-            'outtmpl': f'{folder_path}/%(uploader)s - %(title).60B [%(id)s].%(ext)s',
             # "download*" formats are watermarked. The "audio" format is the clip's sound/music track
             # rather than the video's own audio, so audio is pulled from the video and only falls back to it.
             # H.264 is preferred for MP4 because Windows can't play TikTok's H.265 files out of the box.
