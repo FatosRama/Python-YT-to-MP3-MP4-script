@@ -56,6 +56,7 @@ class ErrorLog:
 
     def __init__(self):
         self.errors = []
+        self.warnings = []
 
     def debug(self, msg):
         pass
@@ -64,7 +65,7 @@ class ErrorLog:
         pass
 
     def warning(self, msg):
-        pass
+        self.warnings.append(msg)
 
     def error(self, msg):
         self.errors.append(msg)
@@ -88,6 +89,8 @@ class ConverterTab(tk.Frame):
         self.audio_quality = tk.StringVar(value="192 kbps")
         self.video_quality = tk.StringVar(value="Best")
         self.whole_playlist = tk.BooleanVar(value=False)
+        self.embed_thumbnail = tk.BooleanVar(value=False)
+        self.subtitles = tk.BooleanVar(value=False)
         self.options_open = False
         self.downloading = False
         self.last_folder = None
@@ -190,6 +193,8 @@ class ConverterTab(tk.Frame):
 
         checkbox_row = tk.Frame(panel, bg=SURFACE)
         checkbox_row.pack(fill="x", padx=16, pady=(0, 14))
+        self.make_checkbox(checkbox_row, "Embed cover art & tags", self.embed_thumbnail).pack(side="left", padx=(0, 24))
+        self.make_checkbox(checkbox_row, "English subtitles", self.subtitles).pack(side="left", padx=(0, 24))
         if self.supports_playlists:
             self.make_checkbox(checkbox_row, "Download whole playlist",
                                self.whole_playlist).pack(side="left", padx=(0, 24))
@@ -364,6 +369,34 @@ class ConverterTab(tk.Frame):
             # everywhere (YouTube otherwise picks AV1, which some players can't open)
             quality = self.video_quality.get()
             ydl_opts['format_sort'] = ['res' if quality == "Best" else f'res:{quality[:-1]}', 'vcodec:h264']
+            ydl_opts['postprocessors'] = []
+
+        # Same postprocessor order as yt-dlp's --embed-subs, --embed-metadata and --embed-thumbnail
+        if self.subtitles.get():
+            ydl_opts.update({
+                'writesubtitles': True,
+                'writeautomaticsub': True,  # Fall back to YouTube's auto-generated captions
+                # English and regional English (en-US, en-GB) only. yt-dlp matches these case-insensitively,
+                # which would also pick up dozens of auto-translations like "en-de" and get rate-limited.
+                'subtitleslangs': ['(?-i:en(-[A-Z]+)?)'],
+                # A missing or rate-limited subtitle shouldn't fail the whole download
+                'ignoreerrors': True,
+            })
+            if self.media.get() == "audio":
+                # Audio files can't hold subtitles, so save them as an .srt file next to it
+                ydl_opts['postprocessors'].insert(0, {'key': 'FFmpegSubtitlesConvertor', 'format': 'srt',
+                                                      'when': 'before_dl'})
+            else:
+                ydl_opts['postprocessors'].insert(0, {'key': 'FFmpegEmbedSubtitle',
+                                                      'already_have_subtitle': False})
+        if self.embed_thumbnail.get():
+            ydl_opts['postprocessors'].append({'key': 'FFmpegMetadata', 'add_metadata': True,
+                                               'add_chapters': True})
+            # WAV files can't hold cover art, but still get the title/artist tags
+            if not (self.media.get() == "audio" and self.audio_format.get() == "WAV"):
+                ydl_opts['writethumbnail'] = True
+                ydl_opts['postprocessors'].append({'key': 'EmbedThumbnail', 'already_have_thumbnail': False})
+
         if self.supports_playlists:
             # For links like watch?v=...&list=..., only download the playlist when asked to
             ydl_opts['noplaylist'] = not self.whole_playlist.get()
@@ -391,7 +424,9 @@ class ConverterTab(tk.Frame):
             # With ignoreerrors on, yt-dlp doesn't raise, so report the last error it logged
             self.after(0, self.download_finished, False, log.errors[-1])
         else:
-            self.after(0, self.download_finished, True, folder_path)
+            subtitles_failed = any("unable to download video subtitles" in w.lower() for w in log.warnings)
+            note = "subtitles couldn't be downloaded" if subtitles_failed else ""
+            self.after(0, self.download_finished, True, folder_path, note)
 
     def extra_ydl_options(self, folder_path):
         """Hook for platform-specific yt-dlp options, applied on top of the defaults."""
@@ -401,7 +436,7 @@ class ConverterTab(tk.Frame):
         """Hook to turn a yt-dlp error into something more helpful."""
         return message
 
-    def download_finished(self, success, info):
+    def download_finished(self, success, info, note=""):
         self.downloading = False
         self.download_button.config(state="normal", text="Download")
         self.download_button.set_colors(self.accent, self.accent_hover, self.accent_fg)
@@ -410,15 +445,17 @@ class ConverterTab(tk.Frame):
             self.last_folder = os.path.dirname(self.saved_files[-1]) if self.saved_files else info
             self.progress["value"] = 100
             saved = len(self.saved_files)
+            text, color = f"✓  {self.output_name()} saved successfully", SUCCESS
             if self.playlist_total or saved > 1:
                 missing = max((self.playlist_total or saved) - saved, 0)
                 if missing:
-                    self.set_status(f"✓  Saved {saved} of {saved + missing} files   ·   "
-                                    f"{missing} couldn't be downloaded", WARNING)
+                    text = f"✓  Saved {saved} of {saved + missing} files   ·   {missing} couldn't be downloaded"
+                    color = WARNING
                 else:
-                    self.set_status(f"✓  Saved all {saved} {self.output_name()} files", SUCCESS)
-            else:
-                self.set_status(f"✓  {self.output_name()} saved successfully", SUCCESS)
+                    text = f"✓  Saved all {saved} {self.output_name()} files"
+            if note:
+                text, color = f"{text}   ·   {note}", WARNING
+            self.set_status(text, color)
             self.open_folder_button.pack(side="right")
         else:
             self.progress["value"] = 0
