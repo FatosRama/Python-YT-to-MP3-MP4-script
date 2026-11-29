@@ -20,6 +20,8 @@ ERROR = "#E5736B"
 SUCCESS = "#5BD08A"
 IG_ACCENT = "#E1306C"
 IG_ACCENT_HOVER = "#F0568A"
+TT_ACCENT = "#25F4EE"
+TT_ACCENT_HOVER = "#7DF9F5"
 
 FONT = "Segoe UI"
 
@@ -354,10 +356,38 @@ class InstagramTab(ConverterTab):
         return message
 
 
+class TikTokTab(ConverterTab):
+    """Public TikTok videos download without a login or watermark."""
+
+    url_label = "VIDEO URL"
+
+    def extra_ydl_options(self, folder_path):
+        return {
+            # Captions can be very long, so trim the title and add the video ID to keep names unique
+            'outtmpl': f'{folder_path}/%(uploader)s - %(title).60B [%(id)s].%(ext)s',
+            # "download*" formats are watermarked. The "audio" format is the clip's sound/music track
+            # rather than the video's own audio, so MP3 is pulled from the video and only falls back to it.
+            # H.264 is preferred for MP4 because Windows can't play TikTok's H.265 files out of the box.
+            'format': ('best[acodec!=none][vcodec!=none][format_id!*=download]/best[acodec!=none][vcodec!=none]/bestaudio'
+                       if self.format.get() == "MP3" else
+                       'best[vcodec^=h264][format_id!*=download]/best[vcodec!=none][format_id!*=download]/best[vcodec!=none]'),
+        }
+
+    def friendly_error(self, message):
+        lowered = message.lower()
+        if "ip address is blocked" in lowered:
+            return "TikTok doesn't allow this video to be viewed from your country or network."
+        if "private" in lowered or "login" in lowered:
+            return "This video is private or needs a login, so it can't be downloaded."
+        if "unable to find video in feed" in lowered or "not available" in lowered:
+            return "This video is unavailable. It may have been deleted, or the link may be wrong."
+        return message
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("YouTube & Instagram Converter")
+        self.title("YouTube, Instagram & TikTok Converter")
         self.resizable(False, False)
         self.overrideredirect(True)
         self.iconbitmap("./images/app_logo.ico")
@@ -420,8 +450,9 @@ class App(tk.Tk):
         self.tabs = {
             "YouTube": ConverterTab(content, "YouTube", ACCENT, ACCENT_HOVER, BG),
             "Instagram": InstagramTab(content, "Instagram", IG_ACCENT, IG_ACCENT_HOVER, TEXT),
+            "TikTok": TikTokTab(content, "TikTok", TT_ACCENT, TT_ACCENT_HOVER, BG),
         }
-        icons = {"YouTube": "▶", "Instagram": "◎"}
+        icons = {"YouTube": "▶", "Instagram": "◎", "TikTok": "♪"}
 
         self.tab_buttons = {}
         for name in self.tabs:
