@@ -2,7 +2,7 @@
 
 This is a simple desktop app that helps you download YouTube, Instagram and TikTok content in the format you actually want, and convert audio and video files you already have.
 
-Instead of dealing with command-line tools, you just open the app, pick the YouTube, Instagram or TikTok tab, paste a link, choose `MP3` for audio or `MP4` for video, pick where to save it, and click download.
+Instead of dealing with command-line tools, you just open the app, pick YouTube, Instagram or TikTok in the sidebar, paste a link, choose `MP3` for audio or `MP4` for video, pick where to save it, and click download. Each tab is styled in its site's own colors: YouTube red, Instagram pink and TikTok black.
 
 The goal of this project is to keep things quick and beginner-friendly: a clean interface, minimal steps, and no extra technical setup during normal use.
 
@@ -12,9 +12,9 @@ The goal of this project is to keep things quick and beginner-friendly: a clean 
 - **Instagram** – public reels download without a login. For private or restricted posts, log in to Instagram in your browser and pick that browser under "Use login from" (Firefox works best).
 - **TikTok** – public videos to audio or MP4, without the TikTok watermark.
 
-## More options
+## Options
 
-Click **More options** under the save folder on any download tab to:
+The **Options** card on the right of every download tab lets you:
 
 - **Pick an audio format** – MP3, M4A, WAV, FLAC or Opus.
 - **Pick the quality** – 128 to 320 kbps for audio, and 360p up to 4K for video.
