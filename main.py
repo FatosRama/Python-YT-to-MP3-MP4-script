@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import threading
+import winreg
 import tkinter as tk
 import tkinter.font as tkfont
 from dataclasses import dataclass
@@ -35,23 +36,49 @@ class Theme:
     error: str
 
 
-# Each site's tab uses that site's own colors
-YOUTUBE_THEME = Theme(  # White page, YouTube red, near-black text
-    bg="#FFFFFF", surface="#F2F2F2", surface_hover="#E5E5E5", surface_raised="#D9D9D9",
-    text="#0F0F0F", muted="#606060", accent="#FF0000", accent_hover="#CC0000", accent_fg="#FFFFFF",
-    highlight="#FF0000", button_fg="#0F0F0F", success="#188038", warning="#B06000", error="#C5221F")
-INSTAGRAM_THEME = Theme(  # White page, Instagram pink, with the logo gradient under the title
-    bg="#FFFFFF", surface="#EFEFEF", surface_hover="#DBDBDB", surface_raised="#C7C7C7",
-    text="#262626", muted="#737373", accent="#E1306C", accent_hover="#C13584", accent_fg="#FFFFFF",
-    highlight="#E1306C", button_fg="#C13584", success="#2E7D32", warning="#B26A00", error="#ED4956")
-TIKTOK_THEME = Theme(  # Black page, TikTok red buttons and cyan highlights
-    bg="#000000", surface="#161823", surface_hover="#25262F", surface_raised="#33343D",
-    text="#FFFFFF", muted="#8A8B91", accent="#FE2C55", accent_hover="#FF4D70", accent_fg="#FFFFFF",
-    highlight="#25F4EE", button_fg="#25F4EE", success="#4ADE80", warning="#FACC15", error="#FF5C77")
-FILES_THEME = Theme(  # The app's own dark teal
-    bg="#0B1F24", surface="#0D2A30", surface_hover="#12404A", surface_raised="#185463",
-    text="#E6F4F7", muted="#7FA7AF", accent="#2EA9BF", accent_hover="#3CC3DA", accent_fg="#0B1F24",
-    highlight="#2EA9BF", button_fg="#2EA9BF", success="#5BD08A", warning="#E8B94A", error="#E5736B")
+# Each site's tab uses that site's own colors, in a light and a dark version based on the site's own modes
+THEMES = {
+    "YouTube": {
+        "light": Theme(  # White page, YouTube red, near-black text
+            bg="#FFFFFF", surface="#F2F2F2", surface_hover="#E5E5E5", surface_raised="#D9D9D9",
+            text="#0F0F0F", muted="#606060", accent="#FF0000", accent_hover="#CC0000", accent_fg="#FFFFFF",
+            highlight="#FF0000", button_fg="#0F0F0F", success="#188038", warning="#B06000", error="#C5221F"),
+        "dark": Theme(  # YouTube's dark mode: near-black page and grey surfaces
+            bg="#0F0F0F", surface="#272727", surface_hover="#3F3F3F", surface_raised="#4D4D4D",
+            text="#F1F1F1", muted="#AAAAAA", accent="#FF0000", accent_hover="#CC0000", accent_fg="#FFFFFF",
+            highlight="#FF0000", button_fg="#F1F1F1", success="#81C995", warning="#FDD663", error="#F28B82"),
+    },
+    "Instagram": {
+        "light": Theme(  # White page, Instagram pink, with the logo gradient under the title
+            bg="#FFFFFF", surface="#EFEFEF", surface_hover="#DBDBDB", surface_raised="#C7C7C7",
+            text="#262626", muted="#737373", accent="#E1306C", accent_hover="#C13584", accent_fg="#FFFFFF",
+            highlight="#E1306C", button_fg="#C13584", success="#2E7D32", warning="#B26A00", error="#ED4956"),
+        "dark": Theme(  # Instagram's dark mode: black page with dark grey surfaces
+            bg="#000000", surface="#262626", surface_hover="#363636", surface_raised="#474747",
+            text="#F5F5F5", muted="#A8A8A8", accent="#E1306C", accent_hover="#F0568A", accent_fg="#FFFFFF",
+            highlight="#E1306C", button_fg="#F0568A", success="#58C322", warning="#F5B342", error="#ED4956"),
+    },
+    "TikTok": {
+        "light": Theme(  # TikTok's white web layout, with its red buttons and cyan highlights
+            bg="#FFFFFF", surface="#F1F1F2", surface_hover="#E3E3E4", surface_raised="#D0D1D3",
+            text="#161823", muted="#75767C", accent="#FE2C55", accent_hover="#E5244B", accent_fg="#FFFFFF",
+            highlight="#20D5EC", button_fg="#161823", success="#1E8E3E", warning="#B06000", error="#D7263D"),
+        "dark": Theme(  # Black page, TikTok red buttons and cyan highlights
+            bg="#000000", surface="#161823", surface_hover="#25262F", surface_raised="#33343D",
+            text="#FFFFFF", muted="#8A8B91", accent="#FE2C55", accent_hover="#FF4D70", accent_fg="#FFFFFF",
+            highlight="#25F4EE", button_fg="#25F4EE", success="#4ADE80", warning="#FACC15", error="#FF5C77"),
+    },
+    "Files": {
+        "light": Theme(  # The app's own teal on a pale background
+            bg="#F4FAFB", surface="#E3F1F4", surface_hover="#CDE5EA", surface_raised="#B5D8DF",
+            text="#0B1F24", muted="#4E6E75", accent="#1F8FA3", accent_hover="#187888", accent_fg="#FFFFFF",
+            highlight="#1F8FA3", button_fg="#187888", success="#1E7E45", warning="#9A6A00", error="#C0392B"),
+        "dark": Theme(  # The app's own dark teal
+            bg="#0B1F24", surface="#0D2A30", surface_hover="#12404A", surface_raised="#185463",
+            text="#E6F4F7", muted="#7FA7AF", accent="#2EA9BF", accent_hover="#3CC3DA", accent_fg="#0B1F24",
+            highlight="#2EA9BF", button_fg="#2EA9BF", success="#5BD08A", warning="#E8B94A", error="#E5736B"),
+    },
+}
 INSTAGRAM_GRADIENT = ["#FEDA75", "#FA7E1E", "#D62976", "#962FBF", "#4F5BD5"]
 TIKTOK_CYAN = "#25F4EE"
 
@@ -70,6 +97,7 @@ MEDIA_FILE_TYPES = [
 ]
 
 FFMPEG_DIR = "C:/ffmpeg/bin"
+SETTINGS_PATH = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "YTtoMP3", "settings.json")
 
 
 class HoverButton(tk.Button):
@@ -87,6 +115,33 @@ class HoverButton(tk.Button):
         self.default_bg = bg
         self.hover_bg = hover_bg
         self.config(bg=bg, fg=fg, activebackground=hover_bg, activeforeground=fg)
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(settings):
+    try:
+        os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+            json.dump(settings, f)
+    except OSError:
+        pass  # Not being able to remember the setting shouldn't stop the app
+
+
+def windows_prefers_dark():
+    """Whether Windows is set to dark mode for apps."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        return False
 
 
 def hex_to_rgb(color):
@@ -220,11 +275,54 @@ class BaseTab(tk.Frame):
         self.theme = theme
         self.running = False
         self.last_folder = None
-
+        self.traces = []  # (variable, trace id) pairs added while building, removed on rebuild
+        self.status_text, self.status_role = "Ready", "muted"
         self.progress_style = f"{name}.Horizontal.TProgressbar"
-        ttk.Style(self).configure(self.progress_style, troughcolor=theme.surface, background=theme.highlight,
-                                  bordercolor=theme.surface, lightcolor=theme.highlight,
-                                  darkcolor=theme.highlight, thickness=8)
+        self.style_progress()
+
+    def style_progress(self):
+        t = self.theme
+        ttk.Style(self).configure(self.progress_style, troughcolor=t.surface, background=t.highlight,
+                                  bordercolor=t.surface, lightcolor=t.highlight, darkcolor=t.highlight,
+                                  thickness=8)
+
+    def apply_theme(self, theme):
+        """Rebuild the tab in another theme, keeping what the user typed and the last status."""
+        state = self.save_state()
+        for variable, trace_id in self.traces:
+            variable.trace_remove("write", trace_id)
+        self.traces = []
+        for child in self.winfo_children():
+            child.destroy()
+        self.theme = theme
+        self.configure(bg=theme.bg)
+        self.style_progress()
+        self.build()
+        self.restore_state(state)
+
+    def save_state(self):
+        return {
+            "folder": self.folder_path_entry.get(),
+            "status": (self.status_text, self.status_role),
+            "progress": self.progress["value"],
+            "open_folder": bool(self.open_folder_button.winfo_manager()),
+        }
+
+    def restore_state(self, state):
+        self.folder_path_entry.delete(0, tk.END)
+        self.folder_path_entry.insert(0, state["folder"])
+        self.set_status(*state["status"])
+        self.progress["value"] = state["progress"]
+        if state["open_folder"]:
+            self.open_folder_button.pack(side="right")
+
+    def build(self):
+        """Create the tab's widgets in the current theme."""
+        raise NotImplementedError
+
+    def trace(self, variable, callback):
+        """Run callback whenever variable changes, until the tab is rebuilt."""
+        self.traces.append((variable, variable.trace_add("write", lambda *_: callback())))
 
     def start(self):
         """The tab's main action, run by its big button and the Enter key."""
@@ -362,8 +460,8 @@ class BaseTab(tk.Frame):
             menu.add_radiobutton(label=value, variable=variable, value=value)
         button.config(menu=menu)
         # Show the current value with a dropdown arrow (the native indicator looks out of place)
-        show_value = lambda *_: button.config(text=f"{variable.get()}  ▾")
-        variable.trace_add("write", show_value)
+        show_value = lambda: button.config(text=f"{variable.get()}  ▾")
+        self.trace(variable, show_value)
         show_value()
         return button
 
@@ -382,9 +480,9 @@ class BaseTab(tk.Frame):
         """The save folder, or None (after telling the user why) if it's missing or doesn't exist."""
         folder_path = self.folder_path_entry.get().strip()
         if not folder_path:
-            self.set_status("Please select a folder to save the media.", self.theme.error)
+            self.set_status("Please select a folder to save the media.", "error")
         elif not os.path.isdir(folder_path):
-            self.set_status("That folder doesn't exist.", self.theme.error)
+            self.set_status("That folder doesn't exist.", "error")
         else:
             return folder_path
         self.folder_path_entry.focus_set()
@@ -394,19 +492,21 @@ class BaseTab(tk.Frame):
         if self.last_folder and os.path.isdir(self.last_folder):
             os.startfile(self.last_folder)
 
-    def set_status(self, text, color=None):
-        self.status_label.config(text=text, fg=color or self.theme.muted)
+    def set_status(self, text, role="muted"):
+        """Show a status message. role is the Theme color to use: muted, text, success, warning or error."""
+        self.status_text, self.status_role = text, role
+        self.status_label.config(text=text, fg=getattr(self.theme, role))
 
     def update_progress(self, percent, text):
         self.stop_busy()
         self.progress["value"] = percent
-        self.set_status(text, self.theme.text)
+        self.set_status(text, "text")
 
     def start_busy(self, text):
         # Moving bar for steps that don't report progress, like downloading only part of a video
         self.progress.config(mode="indeterminate")
         self.progress.start(12)
-        self.set_status(text, self.theme.text)
+        self.set_status(text, "text")
 
     def stop_busy(self):
         if str(self.progress["mode"]) == "indeterminate":
@@ -469,7 +569,7 @@ class ConverterTab(BaseTab):
         self.build_status(left)
 
         self.build_options(card)
-        self.select_media("audio")
+        self.select_media(self.media.get())
 
     def build_extra_options(self, grid):
         """Hook for platform-specific controls in the options card, below the built-in ones (row 2)."""
@@ -500,7 +600,7 @@ class ConverterTab(BaseTab):
 
         # Keep the toggle labels in sync with the chosen format and quality
         for variable in (self.audio_format, self.video_quality):
-            variable.trace_add("write", lambda *_: self.update_toggle_labels())
+            self.trace(variable, self.update_toggle_labels)
 
     def make_time_entry(self, parent, placeholder):
         # Small entry that shows a grey placeholder ("start"/"end") while it's empty
@@ -525,6 +625,19 @@ class ConverterTab(BaseTab):
         entry.bind("<FocusIn>", on_focus_in)
         entry.bind("<FocusOut>", on_focus_out)
         return entry
+
+    def save_state(self):
+        return {**super().save_state(), "url": self.url_entry.get(),
+                "trim": (self.time_value(self.trim_start), self.time_value(self.trim_end))}
+
+    def restore_state(self, state):
+        super().restore_state(state)
+        self.url_entry.insert(0, state["url"])
+        for entry, value in zip((self.trim_start, self.trim_end), state["trim"]):
+            if value:
+                entry.delete(0, tk.END)
+                entry.insert(0, value)
+                entry.config(fg=self.theme.text)
 
     def time_value(self, entry):
         value = entry.get().strip()
@@ -714,21 +827,21 @@ class ConverterTab(BaseTab):
             self.last_folder = os.path.dirname(self.saved_files[-1]) if self.saved_files else info
             self.progress["value"] = 100
             saved = len(self.saved_files)
-            text, color = f"✓  {self.output_name()} saved successfully", self.theme.success
+            text, role = f"✓  {self.output_name()} saved successfully", "success"
             if self.playlist_total or saved > 1:
                 missing = max((self.playlist_total or saved) - saved, 0)
                 if missing:
                     text = f"✓  Saved {saved} of {saved + missing} files   ·   {missing} couldn't be downloaded"
-                    color = self.theme.warning
+                    role = "warning"
                 else:
                     text = f"✓  Saved all {saved} {self.output_name()} files"
             if note:
-                text, color = f"{text}   ·   {note}", self.theme.warning
-            self.set_status(text, color)
+                text, role = f"{text}   ·   {note}", "warning"
+            self.set_status(text, role)
             self.open_folder_button.pack(side="right")
         else:
             self.progress["value"] = 0
-            self.set_status("✕  Download failed", self.theme.error)
+            self.set_status("✕  Download failed", "error")
             messagebox.showerror("Error", f"An error occurred while downloading the {self.output_name()}: "
                                           f"{self.friendly_error(info)}")
 
@@ -737,7 +850,7 @@ class ConverterTab(BaseTab):
             return
         url = self.url_entry.get().strip()
         if not url:
-            self.set_status(f"Please enter a {self.platform} URL.", self.theme.error)
+            self.set_status(f"Please enter a {self.platform} URL.", "error")
             self.url_entry.focus_set()
             return
         folder_path = self.checked_folder()
@@ -746,7 +859,7 @@ class ConverterTab(BaseTab):
         try:
             self.trim_range()
         except ValueError as e:
-            self.set_status(str(e), self.theme.error)
+            self.set_status(str(e), "error")
             self.trim_start.focus_set()
             return
 
@@ -754,7 +867,7 @@ class ConverterTab(BaseTab):
         if self.trim_range():
             self.start_busy("Downloading the selected part…")
         else:
-            self.set_status("Starting download…", self.theme.text)
+            self.set_status("Starting download…", "text")
 
         ydl_opts = self.build_ydl_options(folder_path)
         threading.Thread(target=self.run_download, args=(url, folder_path, ydl_opts), daemon=True).start()
@@ -788,8 +901,11 @@ class InstagramTab(ConverterTab):
         bar.pack(anchor="w", pady=(2, 2))
         draw_gradient(bar, width, 4, INSTAGRAM_GRADIENT)
 
+    def __init__(self, master, platform, theme):
+        self.browser = tk.StringVar(master, value="None")  # Before building, which shows it
+        super().__init__(master, platform, theme)
+
     def build_extra_options(self, grid):
-        self.browser = tk.StringVar(value="None")
         cell = self.option_field(grid, "USE LOGIN FROM", 2, 0)
         self.make_dropdown(cell, self.browser, self.browsers).pack(anchor="w", pady=(6, 0))
 
@@ -901,7 +1017,7 @@ class LocalFileTab(BaseTab):
         tk.Label(card, text="New files are saved next to the originals by default and never overwrite "
                             "anything.", bg=t.surface, fg=t.muted, font=(FONT, 9), justify="left",
                  wraplength=250).pack(anchor="w", pady=(4, 0))
-        self.output_format.trace_add("write", lambda *_: self.update_option_states())
+        self.trace(self.output_format, self.update_option_states)
         self.update_option_states()
 
     def update_option_states(self):
@@ -917,24 +1033,33 @@ class LocalFileTab(BaseTab):
         if not files:
             return
         self.files = list(files)
+        self.show_files()
+        # Save next to the originals by default
+        self.folder_path_entry.delete(0, tk.END)
+        self.folder_path_entry.insert(0, os.path.dirname(self.files[0]))
+        self.open_folder_button.pack_forget()
+        self.progress["value"] = 0
+        count = len(self.files)
+        self.set_status(f"{count} file{'s' if count > 1 else ''} ready to convert")
+
+    def show_files(self):
         names = [os.path.basename(f) for f in self.files]
         text = names[0] if len(names) == 1 else f"{len(names)} files: {', '.join(names)}"
         self.files_entry.config(state="normal")
         self.files_entry.delete(0, tk.END)
         self.files_entry.insert(0, text)
         self.files_entry.config(state="readonly")
-        # Save next to the originals by default
-        self.folder_path_entry.delete(0, tk.END)
-        self.folder_path_entry.insert(0, os.path.dirname(self.files[0]))
-        self.open_folder_button.pack_forget()
-        self.progress["value"] = 0
-        self.set_status(f"{len(names)} file{'s' if len(names) > 1 else ''} ready to convert")
+
+    def restore_state(self, state):
+        super().restore_state(state)
+        if self.files:
+            self.show_files()
 
     def start(self):
         if self.running:
             return
         if not self.files:
-            self.set_status("Please choose one or more files to convert.", self.theme.error)
+            self.set_status("Please choose one or more files to convert.", "error")
             return
         folder_path = self.checked_folder()
         if not folder_path:
@@ -998,15 +1123,15 @@ class LocalFileTab(BaseTab):
             self.progress["value"] = 100
             if failed:
                 self.set_status(f"✓  Converted {len(converted)} of {total} files   ·   "
-                                f"{len(failed)} failed", self.theme.warning)
+                                f"{len(failed)} failed", "warning")
             elif total > 1:
-                self.set_status(f"✓  Converted all {total} files to {output_format}", self.theme.success)
+                self.set_status(f"✓  Converted all {total} files to {output_format}", "success")
             else:
-                self.set_status(f"✓  Converted to {output_format}", self.theme.success)
+                self.set_status(f"✓  Converted to {output_format}", "success")
             self.open_folder_button.pack(side="right")
         else:
             self.progress["value"] = 0
-            self.set_status("✕  Conversion failed", self.theme.error)
+            self.set_status("✕  Conversion failed", "error")
         if failed:
             messagebox.showerror("Error", "These files couldn't be converted:\n\n" + "\n".join(failed))
 
@@ -1067,6 +1192,8 @@ class App(tk.Tk):
         self.overrideredirect(True)
         self.iconbitmap("./images/app_logo.ico")
         ttk.Style(self).theme_use("clam")
+        # Use the light/dark mode picked last time, or follow Windows on the first run
+        self.mode = load_settings().get("mode") or ("dark" if windows_prefers_dark() else "light")
 
         # The 1px gap around root_frame shows the window's background as a border
         self.root_frame = tk.Frame(self)
@@ -1107,6 +1234,10 @@ class App(tk.Tk):
         self.minimize_button = HoverButton(self.title_bar, bg="white", hover_bg="white", fg="black", text="—",
                                            font=(FONT, 10), width=4, command=self.minimize)
         self.minimize_button.pack(side="right", fill="y")
+        # Shows the mode it switches to, e.g. "☾  Dark" while in light mode
+        self.mode_button = HoverButton(self.title_bar, bg="white", hover_bg="white", fg="black",
+                                       font=(FONT, 9, "bold"), padx=12, command=self.toggle_mode)
+        self.mode_button.pack(side="right", fill="y", padx=(0, 6))
 
         # Let the user drag the borderless window around by its title bar
         for widget in (self.title_bar, self.title_label):
@@ -1131,10 +1262,10 @@ class App(tk.Tk):
         content.grid_rowconfigure(0, weight=1)
         content.grid_columnconfigure(0, weight=1)
         self.tabs = {
-            "YouTube": YouTubeTab(content, "YouTube", YOUTUBE_THEME),
-            "Instagram": InstagramTab(content, "Instagram", INSTAGRAM_THEME),
-            "TikTok": TikTokTab(content, "TikTok", TIKTOK_THEME),
-            "Files": LocalFileTab(content, FILES_THEME),
+            "YouTube": YouTubeTab(content, "YouTube", THEMES["YouTube"][self.mode]),
+            "Instagram": InstagramTab(content, "Instagram", THEMES["Instagram"][self.mode]),
+            "TikTok": TikTokTab(content, "TikTok", THEMES["TikTok"][self.mode]),
+            "Files": LocalFileTab(content, THEMES["Files"][self.mode]),
         }
         for tab in self.tabs.values():
             tab.grid(row=0, column=0, sticky="nsew")
@@ -1154,6 +1285,7 @@ class App(tk.Tk):
             self.sidebar_items[name] = item
 
     def show_tab(self, name):
+        self.current_name = name
         self.current_tab = self.tabs[name]
         self.current_tab.tkraise()
         theme = self.current_tab.theme
@@ -1170,8 +1302,23 @@ class App(tk.Tk):
             line.config(bg=theme.surface_hover)
         self.minimize_button.set_colors(theme.bg, theme.surface_hover, theme.text)
         self.close_button.set_colors(theme.bg, "#E81123", theme.text)
+        self.mode_button.set_colors(theme.bg, theme.surface_hover, theme.text)
+        self.mode_button.config(text="☀  Light" if self.mode == "dark" else "☾  Dark")
         for item_name, item in self.sidebar_items.items():
             item.set_style(theme, item_name == name)
+
+    def toggle_mode(self):
+        # Rebuilding a tab mid-download would cut off its progress updates
+        if any(tab.running for tab in self.tabs.values()):
+            self.current_tab.set_status("Wait for the download or conversion to finish before switching modes.",
+                                        "warning")
+            return
+        self.mode = "light" if self.mode == "dark" else "dark"
+        for name, tab in self.tabs.items():
+            tab.apply_theme(THEMES[name][self.mode])
+            self.sidebar_items[name].tab_theme = tab.theme
+        self.show_tab(self.current_name)
+        save_settings({**load_settings(), "mode": self.mode})
 
     def place_window(self):
         # Size the window to its content and center it in the screen's usable area (above the taskbar)
