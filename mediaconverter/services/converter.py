@@ -99,13 +99,14 @@ class FileConverter:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW)
 
-        # FFmpeg reports how far it got as "out_time_us=<microseconds>" lines
-        for line in self.process.stdout:
-            key, _, value = line.strip().partition("=")
-            if key == "out_time_us" and value.isdigit() and info["duration"] and on_progress:
-                on_progress(min(int(value) / 1_000_000 / info["duration"], 1))
-        errors = self.process.stderr.read().strip()
-        if self.process.wait() != 0:
+        with self.process:  # Waits for FFmpeg and closes its output pipes afterwards
+            # FFmpeg reports how far it got as "out_time_us=<microseconds>" lines
+            for line in self.process.stdout:
+                key, _, value = line.strip().partition("=")
+                if key == "out_time_us" and value.isdigit() and info["duration"] and on_progress:
+                    on_progress(min(int(value) / 1_000_000 / info["duration"], 1))
+            errors = self.process.stderr.read().strip()
+        if self.process.returncode != 0:
             if os.path.exists(self.target):
                 os.remove(self.target)
             raise ValueError(errors.splitlines()[-1] if errors else "FFmpeg couldn't convert it")
