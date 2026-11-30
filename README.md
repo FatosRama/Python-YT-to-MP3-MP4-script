@@ -31,9 +31,50 @@ The **Files** tab converts audio and video that's already on your computer, with
 
 ## Requirements
 
-- Python with `yt-dlp` installed: `pip install -U "yt-dlp[default]"`
-- Optional: [Pillow](https://pypi.org/project/pillow/) (`pip install pillow`) to show thumbnails in YouTube search results. Without it, the results are shown as text.
-- [FFmpeg](https://ffmpeg.org/) in `C:/ffmpeg/bin`, used to convert audio, merge video and audio, trim, embed cover art and subtitles, and for the Files tab.
+- Python 3 with the packages in `requirements.txt`: `pip install -r requirements.txt`. That installs yt-dlp, and Pillow, which is optional and shows thumbnails in YouTube search results.
+- [FFmpeg](https://ffmpeg.org/), used to convert audio, merge video and audio, trim, embed cover art and subtitles, and for the Files tab. The app looks for it next to the app first, then in `C:/ffmpeg/bin`, then on your PATH.
 - [Node.js](https://nodejs.org/) or [Deno](https://deno.com/), which yt-dlp needs to download from YouTube.
 
-If downloads start failing (for example with `HTTP Error 403`), update yt-dlp with the `pip` command above. These sites change often, and new yt-dlp releases fix that.
+Start the app with `python main.py`.
+
+If downloads start failing (for example with `HTTP Error 403`), update yt-dlp with `pip install -U "yt-dlp[default]"`. These sites change often, and new yt-dlp releases fix that.
+
+## Project layout
+
+```
+main.py                     Starts the app
+mediaconverter/
+  theme.py                  Each tab's colors in light and dark mode
+  settings.py               Remembers the light/dark choice
+  formats.py                Format lists and time, size and text helpers
+  paths.py                  Finds FFmpeg and the app's images
+  services/                 The work behind the tabs, with no window code
+    downloader.py           yt-dlp options and downloads, and each site's rules
+    search.py               YouTube search and thumbnails
+    converter.py            FFmpeg conversions for the Files tab
+  ui/                       The window
+    widgets.py              Shared buttons and sidebar items
+    base_tab.py             What every tab has in common
+    download_tabs.py        The YouTube, Instagram and TikTok tabs
+    files_tab.py            The Files tab
+    window.py               Title bar, sidebar and the light/dark switch
+tests/                      Unit tests
+```
+
+## Running the tests
+
+```
+python -m unittest
+```
+
+The tests run offline in a few seconds and don't open the window. The conversion tests are skipped if FFmpeg isn't installed.
+
+## Building the .exe
+
+With [PyInstaller](https://pyinstaller.org/) installed (`pip install pyinstaller`), run this from the project folder:
+
+```
+pyinstaller --noconsole --onefile --name "Media Converter" --icon images/app_logo.ico --add-data "images;images" main.py
+```
+
+The app is written to `dist/Media Converter.exe`. To include FFmpeg so it works on computers without it, also add `--add-data "C:/ffmpeg/bin;ffmpeg"`.
