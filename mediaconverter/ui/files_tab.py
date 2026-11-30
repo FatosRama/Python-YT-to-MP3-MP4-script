@@ -1,6 +1,5 @@
 """The Files tab, which converts files already on the computer."""
 import os
-import subprocess
 import threading
 import tkinter as tk
 from tkinter import filedialog
@@ -9,8 +8,7 @@ from tkinter import messagebox
 from mediaconverter.theme import FONT
 from mediaconverter.formats import (AUDIO_FORMATS, AUDIO_QUALITIES, LOSSLESS_FORMATS, MEDIA_FILE_TYPES,
                                     VIDEO_CONTAINERS, VIDEO_SIZES)
-from mediaconverter.paths import FFMPEG_DIR
-from mediaconverter.services.converter import ffmpeg_args, probe_media, unique_path
+from mediaconverter.services.converter import FileConverter, ffmpeg_args
 from mediaconverter.ui.base_tab import BaseTab
 
 
@@ -23,8 +21,7 @@ class LocalFileTab(BaseTab):
         self.output_format = tk.StringVar(value="MP3")
         self.audio_quality = tk.StringVar(value="192 kbps")
         self.video_size = tk.StringVar(value="Original")
-        self.process = None
-        self.current_target = None
+        self.converter = FileConverter()
         self.build()
 
     def build(self):
@@ -118,44 +115,15 @@ class LocalFileTab(BaseTab):
         for index, path in enumerate(files):
             name = os.path.basename(path)
             prefix = f"File {index + 1} of {len(files)}   ·   " if len(files) > 1 else ""
+
+            def report(fraction, index=index, name=name, prefix=prefix):
+                overall = (index + fraction) / len(files) * 100
+                self.after(0, self.update_progress, overall, f"{prefix}Converting {name}…   {fraction * 100:.0f}%")
             try:
-                self.convert_file(path, folder_path, output_format, args, index, len(files), prefix)
-                converted.append(self.current_target)
+                converted.append(self.converter.convert(path, folder_path, output_format, args, report))
             except (ValueError, OSError) as e:
                 failed.append(f"{name}: {e}")
-        self.current_target = None
         self.after(0, self.conversion_finished, converted, failed, len(files), output_format)
-
-    def convert_file(self, path, folder_path, output_format, args, index, count, prefix):
-        name = os.path.basename(path)
-        info = probe_media(path)
-        if output_format in VIDEO_CONTAINERS and not info["has_video"]:
-            raise ValueError("has no video, so choose an audio format for it")
-        if output_format not in VIDEO_CONTAINERS and not info["has_audio"]:
-            raise ValueError("has no audio to convert")
-
-        # Never overwrite anything, including the original when converting to the same format
-        base = os.path.splitext(name)[0]
-        self.current_target = unique_path(folder_path, base, output_format.lower())
-        self.process = subprocess.Popen(
-            [f"{FFMPEG_DIR}/ffmpeg.exe", "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
-             "-i", path, *args, "-progress", "pipe:1", "-nostats", self.current_target],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-            creationflags=subprocess.CREATE_NO_WINDOW)
-
-        # FFmpeg reports how far it got as "out_time_us=<microseconds>" lines
-        for line in self.process.stdout:
-            key, _, value = line.strip().partition("=")
-            if key == "out_time_us" and value.isdigit() and info["duration"]:
-                file_percent = min(int(value) / 1_000_000 / info["duration"], 1)
-                overall = (index + file_percent) / count * 100
-                self.after(0, self.update_progress, overall,
-                           f"{prefix}Converting {name}…   {file_percent * 100:.0f}%")
-        errors = self.process.stderr.read().strip()
-        if self.process.wait() != 0:
-            if os.path.exists(self.current_target):
-                os.remove(self.current_target)
-            raise ValueError(errors.splitlines()[-1] if errors else "FFmpeg couldn't convert it")
 
     def conversion_finished(self, converted, failed, total, output_format):
         self.set_running(False)
@@ -178,8 +146,4 @@ class LocalFileTab(BaseTab):
 
     def stop(self):
         # Don't leave FFmpeg running, or a half-written file behind, when the app closes
-        if self.process and self.process.poll() is None:
-            self.process.kill()
-            self.process.wait()
-            if self.current_target and os.path.exists(self.current_target):
-                os.remove(self.current_target)
+        self.converter.stop()

@@ -1,9 +1,9 @@
-"""Converting local files with FFmpeg."""
+"""Converting local files with FFmpeg. Nothing here touches the window."""
 import json
 import os
 import subprocess
 
-from mediaconverter.formats import LOSSLESS_FORMATS
+from mediaconverter.formats import LOSSLESS_FORMATS, VIDEO_CONTAINERS
 from mediaconverter.paths import FFMPEG_DIR
 
 
@@ -65,3 +65,49 @@ def unique_path(folder, base, ext):
         path = os.path.join(folder, f"{base} ({number}).{ext}")
         number += 1
     return path
+
+
+class FileConverter:
+    """Converts one file at a time with FFmpeg, and can be stopped part-way."""
+
+    def __init__(self):
+        self.process = None
+        self.target = None
+
+    def convert(self, path, folder_path, output_format, args, on_progress=None):
+        """Convert path into folder_path and return the new file's path. Blocks until done, so run it off
+        the main thread. on_progress(fraction) is called as FFmpeg works. Raises ValueError if it can't."""
+        info = probe_media(path)
+        if output_format in VIDEO_CONTAINERS and not info["has_video"]:
+            raise ValueError("has no video, so choose an audio format for it")
+        if output_format not in VIDEO_CONTAINERS and not info["has_audio"]:
+            raise ValueError("has no audio to convert")
+
+        # Never overwrite anything, including the original when converting to the same format
+        base = os.path.splitext(os.path.basename(path))[0]
+        self.target = unique_path(folder_path, base, output_format.lower())
+        self.process = subprocess.Popen(
+            [f"{FFMPEG_DIR}/ffmpeg.exe", "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+             "-i", path, *args, "-progress", "pipe:1", "-nostats", self.target],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW)
+
+        # FFmpeg reports how far it got as "out_time_us=<microseconds>" lines
+        for line in self.process.stdout:
+            key, _, value = line.strip().partition("=")
+            if key == "out_time_us" and value.isdigit() and info["duration"] and on_progress:
+                on_progress(min(int(value) / 1_000_000 / info["duration"], 1))
+        errors = self.process.stderr.read().strip()
+        if self.process.wait() != 0:
+            if os.path.exists(self.target):
+                os.remove(self.target)
+            raise ValueError(errors.splitlines()[-1] if errors else "FFmpeg couldn't convert it")
+        return self.target
+
+    def stop(self):
+        """Stop a running conversion and remove its half-written file."""
+        if self.process and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+            if self.target and os.path.exists(self.target):
+                os.remove(self.target)

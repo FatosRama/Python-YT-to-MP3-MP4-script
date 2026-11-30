@@ -1,26 +1,22 @@
 """The YouTube, Instagram and TikTok tabs."""
-import io
 import math
 import os
 import threading
 import tkinter as tk
 import tkinter.font as tkfont
-import urllib.request
 from tkinter import messagebox
 from tkinter import ttk
-from yt_dlp import YoutubeDL
-from yt_dlp.utils import download_range_func
 
 try:
-    from PIL import Image, ImageTk
+    from PIL import ImageTk
 except ImportError:  # Thumbnails are optional; search results still work without them
-    Image = None
+    ImageTk = None
 
 from mediaconverter.theme import FONT, INSTAGRAM_GRADIENT, TIKTOK_CYAN, draw_gradient
 from mediaconverter.formats import (AUDIO_FORMATS, AUDIO_QUALITIES, LOSSLESS_FORMATS, VIDEO_QUALITIES,
-                                    format_duration, format_views, is_link, parse_time, shorten, time_label)
-from mediaconverter.paths import FFMPEG_DIR
-from mediaconverter.services.downloader import ErrorLog
+                                    format_duration, format_views, is_link, parse_time, shorten)
+from mediaconverter.services.downloader import DownloadRequest, Instagram, TikTok, YouTube, build_options, download
+from mediaconverter.services.search import fetch_thumbnail, search_youtube
 from mediaconverter.ui.widgets import HoverButton
 from mediaconverter.ui.base_tab import BaseTab
 
@@ -32,8 +28,7 @@ class ConverterTab(BaseTab):
 
     url_label = "URL"
     subtitle = "Paste a link, pick a format, and hit download."
-    supports_playlists = True
-    file_name = '%(title)s'  # yt-dlp output template, without the folder or extension
+    site = None  # The site's download rules, from services.downloader
 
     def __init__(self, master, platform, theme):
         super().__init__(master, platform, theme)
@@ -48,6 +43,7 @@ class ConverterTab(BaseTab):
         self.subtitles = tk.BooleanVar(value=False)
         self.saved_files = []
         self.playlist_total = None
+        self.request = None
 
         self.build()
 
@@ -111,7 +107,7 @@ class ConverterTab(BaseTab):
 
         self.make_checkbox(card, "Embed cover art & tags", self.embed_thumbnail).pack(anchor="w", pady=2)
         self.make_checkbox(card, "English subtitles", self.subtitles).pack(anchor="w", pady=2)
-        if self.supports_playlists:
+        if self.site.supports_playlists:
             self.make_checkbox(card, "Download whole playlist", self.whole_playlist).pack(anchor="w", pady=2)
 
         # Keep the toggle labels in sync with the chosen format and quality
@@ -231,116 +227,32 @@ class ConverterTab(BaseTab):
             prefix = self.item_prefix(d.get("info_dict") or {})
             self.after(0, self.update_progress, 100, prefix + "Converting with FFmpeg…")
 
+    def download_request(self, folder_path):
+        """What the user picked, read from the widgets. Must run on the main thread, like all Tk access."""
+        return DownloadRequest(
+            folder=folder_path, media=self.media.get(), audio_format=self.audio_format.get(),
+            audio_kbps=self.audio_quality.get().split()[0], video_quality=self.video_quality.get(),
+            whole_playlist=self.whole_playlist.get(), embed_thumbnail=self.embed_thumbnail.get(),
+            subtitles=self.subtitles.get(), trim=self.trim_range(), login_browser=self.login_browser())
+
+    def login_browser(self):
+        """Hook for tabs that can borrow the user's browser login."""
+        return None
+
     def build_ydl_options(self, folder_path):
-        # Built on the main thread, since Tk variables shouldn't be read from the download thread
-        ydl_opts = {
-            'ffmpeg_location': FFMPEG_DIR,
-            'socket_timeout': 30,
-            'retries': 10,
-            'fragment_retries': 10,
-            'progress_hooks': [self.progress_hook],
-            'postprocessor_hooks': [self.postprocessor_hook],
-            # YouTube needs a JS runtime to unlock formats; yt-dlp only enables deno by default
-            'js_runtimes': {'deno': {}, 'node': {}},
-            'quiet': True,
-            'noprogress': True,
-        }
-        if self.media.get() == "audio":
-            ydl_opts['format'] = 'bestaudio/best'
-            ydl_opts['postprocessors'] = [{
-                'key': 'FFmpegExtractAudio',
-                'preferredcodec': self.audio_format.get().lower(),
-                'preferredquality': self.audio_quality.get().split()[0],
-            }]
-        else:
-            ydl_opts['format'] = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]'
-            ydl_opts['merge_output_format'] = 'mp4'
-            ydl_opts['nocheckcertificate'] = True
-            # Pick the highest resolution up to the chosen one, preferring H.264 because it plays
-            # everywhere (YouTube otherwise picks AV1, which some players can't open)
-            quality = self.video_quality.get()
-            ydl_opts['format_sort'] = ['res' if quality == "Best" else f'res:{quality[:-1]}', 'vcodec:h264']
-            ydl_opts['postprocessors'] = []
-
-        # Same postprocessor order as yt-dlp's --embed-subs, --embed-metadata and --embed-thumbnail
-        if self.subtitles.get():
-            ydl_opts.update({
-                'writesubtitles': True,
-                'writeautomaticsub': True,  # Fall back to YouTube's auto-generated captions
-                # English and regional English (en-US, en-GB) only. yt-dlp matches these case-insensitively,
-                # which would also pick up dozens of auto-translations like "en-de" and get rate-limited.
-                'subtitleslangs': ['(?-i:en(-[A-Z]+)?)'],
-                # A missing or rate-limited subtitle shouldn't fail the whole download
-                'ignoreerrors': True,
-            })
-            if self.media.get() == "audio":
-                # Audio files can't hold subtitles, so save them as an .srt file next to it
-                ydl_opts['postprocessors'].insert(0, {'key': 'FFmpegSubtitlesConvertor', 'format': 'srt',
-                                                      'when': 'before_dl'})
-            else:
-                ydl_opts['postprocessors'].insert(0, {'key': 'FFmpegEmbedSubtitle',
-                                                      'already_have_subtitle': False})
-        if self.embed_thumbnail.get():
-            ydl_opts['postprocessors'].append({'key': 'FFmpegMetadata', 'add_metadata': True,
-                                               'add_chapters': True})
-            # WAV files can't hold cover art, but still get the title/artist tags
-            if not (self.media.get() == "audio" and self.audio_format.get() == "WAV"):
-                ydl_opts['writethumbnail'] = True
-                ydl_opts['postprocessors'].append({'key': 'EmbedThumbnail', 'already_have_thumbnail': False})
-
-        folder, name = folder_path, self.file_name
-        if self.supports_playlists:
-            # For links like watch?v=...&list=..., only download the playlist when asked to
-            ydl_opts['noplaylist'] = not self.whole_playlist.get()
-            if self.whole_playlist.get():
-                # Each playlist gets its own folder of numbered files, and an unavailable video
-                # doesn't stop the rest from downloading
-                folder = f'{folder_path}/%(playlist_title|)s'
-                name = f'%(playlist_index&{{:03d}} - |)s{name}'
-                ydl_opts['ignoreerrors'] = True
-        trim = self.trim_range()
-        if trim:
-            ydl_opts['download_ranges'] = download_range_func(None, [trim])
-            # Cut exactly at the chosen times instead of the nearest keyframe
-            ydl_opts['force_keyframes_at_cuts'] = True
-            # Keep trimmed clips apart from full downloads, which yt-dlp would otherwise skip as existing
-            name += f' ({time_label(trim[0])}-{time_label(trim[1])})'
-        ydl_opts['outtmpl'] = f'{folder}/{name}.%(ext)s'
-        ydl_opts.update(self.extra_ydl_options())
-        return ydl_opts
+        self.request = self.download_request(folder_path)
+        return build_options(self.site, self.request, [self.progress_hook], [self.postprocessor_hook])
 
     def run_download(self, url, folder_path, ydl_opts):
-        self.saved_files = []
         self.playlist_total = None
-        log = ErrorLog()
-        ydl_opts = {**ydl_opts, 'logger': log, 'post_hooks': [self.saved_files.append]}
-        try:
-            with YoutubeDL(ydl_opts) as ydl:
-                ydl.download([url])
-        except Exception as e:
-            self.after(0, self.download_finished, False, str(e))
-            return
-        if log.errors and not self.saved_files:
-            # With ignoreerrors on, yt-dlp doesn't raise, so report the last error it logged
-            self.after(0, self.download_finished, False, log.errors[-1])
-        else:
-            subtitles_failed = any("unable to download video subtitles" in w.lower() for w in log.warnings)
-            note = "subtitles couldn't be downloaded" if subtitles_failed else ""
-            self.after(0, self.download_finished, True, folder_path, note)
+        self.after(0, self.download_finished, download(url, ydl_opts))
 
-    def extra_ydl_options(self):
-        """Hook for platform-specific yt-dlp options, applied on top of the defaults."""
-        return {}
-
-    def friendly_error(self, message):
-        """Hook to turn a yt-dlp error into something more helpful."""
-        return message
-
-    def download_finished(self, success, info, note=""):
+    def download_finished(self, result):
         self.set_running(False)
-        if success:
+        self.saved_files = result.saved_files
+        if result.error is None:
             # Open the folder the files actually went to, e.g. a playlist's own subfolder
-            self.last_folder = os.path.dirname(self.saved_files[-1]) if self.saved_files else info
+            self.last_folder = os.path.dirname(self.saved_files[-1]) if self.saved_files else self.request.folder
             self.progress["value"] = 100
             saved = len(self.saved_files)
             text, role = f"✓  {self.output_name()} saved successfully", "success"
@@ -351,15 +263,15 @@ class ConverterTab(BaseTab):
                     role = "warning"
                 else:
                     text = f"✓  Saved all {saved} {self.output_name()} files"
-            if note:
-                text, role = f"{text}   ·   {note}", "warning"
+            if result.note:
+                text, role = f"{text}   ·   {result.note}", "warning"
             self.set_status(text, role)
             self.open_folder_button.pack(side="right")
         else:
             self.progress["value"] = 0
             self.set_status("✕  Download failed", "error")
             messagebox.showerror("Error", f"An error occurred while downloading the {self.output_name()}: "
-                                          f"{self.friendly_error(info)}")
+                                          f"{self.site.friendly_error(result.error, self.request)}")
 
     def start(self):
         if self.running:
@@ -395,6 +307,7 @@ class YouTubeTab(ConverterTab):
 
     url_label = "URL OR SEARCH"
     subtitle = "Paste a link or search YouTube, pick a format, and hit download."
+    site = YouTube()
     page_size = 10
 
     def __init__(self, master, platform, theme):
@@ -421,7 +334,7 @@ class YouTubeTab(ConverterTab):
 
     def build_results_view(self):
         t = self.theme
-        if Image:
+        if ImageTk:
             self.thumbnail_placeholder = tk.PhotoImage(width=THUMBNAIL_SIZE[0], height=THUMBNAIL_SIZE[1])
         self.results_view = tk.Frame(self.options_view.master, bg=t.surface)
         self.query_label = tk.Label(self.results_view, bg=t.surface, fg=t.muted, font=(FONT, 9), anchor="w")
@@ -475,7 +388,7 @@ class YouTubeTab(ConverterTab):
         marker = tk.Frame(row, width=3)
         marker.pack(side="left", fill="y")
         thumbnail = None
-        if Image:
+        if ImageTk:
             # Grey placeholder until the thumbnail arrives
             thumbnail = tk.Label(row, image=self.thumbnail_placeholder, bg=t.surface_hover, bd=0)
             thumbnail.pack(side="left", padx=(6, 0), pady=6, anchor="n")
@@ -483,7 +396,7 @@ class YouTubeTab(ConverterTab):
             self.load_thumbnail(video["id"])
         details = tk.Frame(row, bg=t.surface)
         details.pack(side="left", fill="x", expand=True, padx=(8, 4), pady=6)
-        title_length = 55 if Image else 70
+        title_length = 55 if ImageTk else 70
         title = tk.Label(details, text=shorten(video.get("title") or "Untitled", title_length), bg=t.surface, fg=t.text,
                          font=(FONT, 9, "bold"), justify="left", anchor="w", wraplength=self.title_width())
         title.pack(fill="x")
@@ -507,7 +420,7 @@ class YouTubeTab(ConverterTab):
         return row
 
     def title_width(self):
-        return 225 - (THUMBNAIL_SIZE[0] + 14 if Image else 0)
+        return 225 - (THUMBNAIL_SIZE[0] + 14 if ImageTk else 0)
 
     def load_thumbnail(self, video_id):
         if video_id in self.thumbnail_cache:
@@ -516,13 +429,9 @@ class YouTubeTab(ConverterTab):
             threading.Thread(target=self.fetch_thumbnail, args=(video_id,), daemon=True).start()
 
     def fetch_thumbnail(self, video_id):
-        # Runs in the background. Only Pillow work happens here; Tk images are made on the main thread.
-        try:
-            url = f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg"
-            with urllib.request.urlopen(url, timeout=10) as response:
-                image = Image.open(io.BytesIO(response.read())).convert("RGB")
-            image = image.resize(THUMBNAIL_SIZE, Image.LANCZOS)
-        except (OSError, ValueError):
+        # Runs in the background. Only Pillow work happens there; Tk images are made on the main thread.
+        image = fetch_thumbnail(video_id, THUMBNAIL_SIZE)
+        if image is None:
             return  # Leave the placeholder
         try:
             self.after(0, self.thumbnail_loaded, video_id, image)
@@ -613,13 +522,8 @@ class YouTubeTab(ConverterTab):
             self.search(self.query, len(self.results) + self.page_size)
 
     def run_search(self, query, count):
-        # extract_flat lists the results without loading every video's details, which keeps it quick
-        ydl_opts = {'quiet': True, 'skip_download': True, 'extract_flat': 'in_playlist', 'logger': ErrorLog(),
-                    'socket_timeout': 15, 'js_runtimes': {'deno': {}, 'node': {}}}
         try:
-            with YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(f"ytsearch{count}:{query}", download=False)
-            videos = [entry for entry in info.get("entries") or [] if entry.get("id")]
+            videos = search_youtube(query, count)
         except Exception as e:
             self.after(0, self.search_finished, query, None, str(e))
             return
@@ -637,7 +541,7 @@ class YouTubeTab(ConverterTab):
         if not more_of_same:
             self.selected_id = None
         self.query = query
-        self.results = list({video["id"]: video for video in videos}.values())  # Drop duplicates
+        self.results = videos
         self.show_card_view(True)
         self.show_results(keep_position=more_of_same)
         self.set_status(f"{len(self.results)} results. Click one to choose it, or double-click to download it.")
@@ -656,9 +560,7 @@ class InstagramTab(ConverterTab):
     """Public reels download without a login; the browser picker is for private or restricted posts."""
 
     url_label = "REEL URL"
-    supports_playlists = False
-    # Instagram titles are all "Video by <user>", so add the post ID to keep names unique
-    file_name = '%(title)s [%(id)s]'
+    site = Instagram()
     browsers = ["None", "Firefox", "Chrome", "Edge", "Brave", "Opera"]
 
     def build_title(self, body, title):
@@ -677,38 +579,15 @@ class InstagramTab(ConverterTab):
         cell = self.option_field(grid, "USE LOGIN FROM", 2, 0)
         self.make_dropdown(cell, self.browser, self.browsers).pack(anchor="w", pady=(6, 0))
 
-    def extra_ydl_options(self):
-        opts = {
-            # Some reels have no sound: audio should fail clearly, MP4 can still save the silent video
-            'format': ('bestaudio/best[acodec!=none]' if self.media.get() == "audio"
-                       else 'bestvideo*+bestaudio/best'),
-        }
-        if self.browser.get() != "None":
-            opts['cookiesfrombrowser'] = (self.browser.get().lower(),)
-        return opts
-
-    def friendly_error(self, message):
-        lowered = message.lower()
-        if "requested format is not available" in lowered and self.media.get() == "audio":
-            return f"This reel has no sound, so there's no audio to save as an {self.output_name()}."
-        if "empty media response" in lowered or "login" in lowered:
-            return ("Instagram wouldn't share this post without a login (it may be private or "
-                    "age-restricted).\n\nLog in to Instagram in your browser, then choose that browser "
-                    "under \"Use login from\" and try again.")
-        if "cookie" in lowered or "decrypt" in lowered:
-            return (f"Couldn't read the login from {self.browser.get()}. Close the browser completely "
-                    "and try again, or use Firefox (Chrome and Edge often lock their cookies).\n\n"
-                    f"Details: {message}")
-        return message
+    def login_browser(self):
+        return None if self.browser.get() == "None" else self.browser.get()
 
 
 class TikTokTab(ConverterTab):
     """Public TikTok videos download without a login or watermark."""
 
     url_label = "VIDEO URL"
-    supports_playlists = False
-    # Captions can be very long, so trim the title and add the video ID to keep names unique
-    file_name = '%(uploader)s - %(title).60B [%(id)s]'
+    site = TikTok()
 
     def build_title(self, body, title):
         # TikTok's logo effect: a white title with cyan and red copies offset behind it
@@ -719,23 +598,3 @@ class TikTokTab(ConverterTab):
         canvas.pack(anchor="w")
         for x, y, color in ((0, 0, TIKTOK_CYAN), (3, 3, t.accent), (1.5, 1.5, t.text)):
             canvas.create_text(x, y, text=title, font=font, fill=color, anchor="nw")
-
-    def extra_ydl_options(self):
-        return {
-            # "download*" formats are watermarked. The "audio" format is the clip's sound/music track
-            # rather than the video's own audio, so audio is pulled from the video and only falls back to it.
-            # H.264 is preferred for MP4 because Windows can't play TikTok's H.265 files out of the box.
-            'format': ('best[acodec!=none][vcodec!=none][format_id!*=download]/best[acodec!=none][vcodec!=none]/bestaudio'
-                       if self.media.get() == "audio" else
-                       'best[vcodec^=h264][format_id!*=download]/best[vcodec!=none][format_id!*=download]/best[vcodec!=none]'),
-        }
-
-    def friendly_error(self, message):
-        lowered = message.lower()
-        if "ip address is blocked" in lowered:
-            return "TikTok doesn't allow this video to be viewed from your country or network."
-        if "private" in lowered or "login" in lowered:
-            return "This video is private or needs a login, so it can't be downloaded."
-        if "unable to find video in feed" in lowered or "not available" in lowered:
-            return "This video is unavailable. It may have been deleted, or the link may be wrong."
-        return message
