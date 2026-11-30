@@ -1,11 +1,13 @@
 import ctypes
 import ctypes.wintypes
+import io
 import math
 import os
 import json
 import re
 import subprocess
 import threading
+import urllib.request
 import winreg
 import tkinter as tk
 import tkinter.font as tkfont
@@ -15,6 +17,11 @@ from tkinter import filedialog
 from tkinter import messagebox
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import download_range_func
+
+try:
+    from PIL import Image, ImageTk
+except ImportError:  # Thumbnails are optional; search results still work without them
+    Image = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +104,7 @@ MEDIA_FILE_TYPES = [
 ]
 
 FFMPEG_DIR = "C:/ffmpeg/bin"
+THUMBNAIL_SIZE = (96, 54)
 SETTINGS_PATH = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "YTtoMP3", "settings.json")
 
 
@@ -920,6 +928,9 @@ class YouTubeTab(ConverterTab):
         self.results = []
         self.selected_id = None
         self.showing_results = False
+        self.thumbnail_cache = {}  # video id -> downloaded thumbnail, so it's only fetched once
+        self.thumbnail_labels = {}
+        self.thumbnail_photos = {}
         super().__init__(master, platform, theme)
 
     def build(self):
@@ -935,6 +946,8 @@ class YouTubeTab(ConverterTab):
 
     def build_results_view(self):
         t = self.theme
+        if Image:
+            self.thumbnail_placeholder = tk.PhotoImage(width=THUMBNAIL_SIZE[0], height=THUMBNAIL_SIZE[1])
         self.results_view = tk.Frame(self.options_view.master, bg=t.surface)
         self.query_label = tk.Label(self.results_view, bg=t.surface, fg=t.muted, font=(FONT, 9), anchor="w")
         self.query_label.pack(fill="x", pady=(0, 8))
@@ -967,6 +980,8 @@ class YouTubeTab(ConverterTab):
         for child in self.results_list.winfo_children():
             child.destroy()
         self.result_rows = {}
+        self.thumbnail_labels = {}
+        self.thumbnail_photos = {}
         for video in self.results:
             self.add_result_row(video)
         if self.results:
@@ -984,9 +999,17 @@ class YouTubeTab(ConverterTab):
         row.pack(fill="x", pady=(0, 4))
         marker = tk.Frame(row, width=3)
         marker.pack(side="left", fill="y")
+        thumbnail = None
+        if Image:
+            # Grey placeholder until the thumbnail arrives
+            thumbnail = tk.Label(row, image=self.thumbnail_placeholder, bg=t.surface_hover, bd=0)
+            thumbnail.pack(side="left", padx=(6, 0), pady=6, anchor="n")
+            self.thumbnail_labels[video["id"]] = thumbnail
+            self.load_thumbnail(video["id"])
         details = tk.Frame(row, bg=t.surface)
         details.pack(side="left", fill="x", expand=True, padx=(8, 4), pady=6)
-        title = tk.Label(details, text=shorten(video.get("title") or "Untitled", 70), bg=t.surface, fg=t.text,
+        title_length = 55 if Image else 70
+        title = tk.Label(details, text=shorten(video.get("title") or "Untitled", title_length), bg=t.surface, fg=t.text,
                          font=(FONT, 9, "bold"), justify="left", anchor="w", wraplength=self.title_width())
         title.pack(fill="x")
         live = video.get("live_status") == "is_live"
@@ -998,7 +1021,8 @@ class YouTubeTab(ConverterTab):
         meta.pack(fill="x")
 
         widgets = [row, marker, details, title, meta]
-        for widget in widgets:
+        # The thumbnail reacts to clicks too, but keeps its own background
+        for widget in widgets + ([thumbnail] if thumbnail else []):
             widget.bind("<Button-1>", lambda e, v=video["id"]: self.select_result(v))
             widget.bind("<Double-Button-1>", lambda e, v=video["id"]: self.select_result(v, download=True))
             widget.bind("<Enter>", lambda e, v=video["id"]: self.paint_rows(hover=v))
@@ -1008,7 +1032,38 @@ class YouTubeTab(ConverterTab):
         return row
 
     def title_width(self):
-        return 225
+        return 225 - (THUMBNAIL_SIZE[0] + 14 if Image else 0)
+
+    def load_thumbnail(self, video_id):
+        if video_id in self.thumbnail_cache:
+            self.show_thumbnail(video_id)
+        else:
+            threading.Thread(target=self.fetch_thumbnail, args=(video_id,), daemon=True).start()
+
+    def fetch_thumbnail(self, video_id):
+        # Runs in the background. Only Pillow work happens here; Tk images are made on the main thread.
+        try:
+            url = f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg"
+            with urllib.request.urlopen(url, timeout=10) as response:
+                image = Image.open(io.BytesIO(response.read())).convert("RGB")
+            image = image.resize(THUMBNAIL_SIZE, Image.LANCZOS)
+        except (OSError, ValueError):
+            return  # Leave the placeholder
+        try:
+            self.after(0, self.thumbnail_loaded, video_id, image)
+        except (RuntimeError, tk.TclError):
+            pass  # The app was closed while it downloaded
+
+    def thumbnail_loaded(self, video_id, image):
+        self.thumbnail_cache[video_id] = image
+        self.show_thumbnail(video_id)
+
+    def show_thumbnail(self, video_id):
+        label = self.thumbnail_labels.get(video_id)
+        if label and label.winfo_exists():
+            # Tk only shows an image while Python keeps a reference to it
+            self.thumbnail_photos[video_id] = ImageTk.PhotoImage(self.thumbnail_cache[video_id])
+            label.config(image=self.thumbnail_photos[video_id])
 
     def paint_rows(self, hover=None):
         t = self.theme
