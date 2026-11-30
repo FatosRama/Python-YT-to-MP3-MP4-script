@@ -220,11 +220,54 @@ class BaseTab(tk.Frame):
         self.theme = theme
         self.running = False
         self.last_folder = None
-
+        self.traces = []  # (variable, trace id) pairs added while building, removed on rebuild
+        self.status_text, self.status_role = "Ready", "muted"
         self.progress_style = f"{name}.Horizontal.TProgressbar"
-        ttk.Style(self).configure(self.progress_style, troughcolor=theme.surface, background=theme.highlight,
-                                  bordercolor=theme.surface, lightcolor=theme.highlight,
-                                  darkcolor=theme.highlight, thickness=8)
+        self.style_progress()
+
+    def style_progress(self):
+        t = self.theme
+        ttk.Style(self).configure(self.progress_style, troughcolor=t.surface, background=t.highlight,
+                                  bordercolor=t.surface, lightcolor=t.highlight, darkcolor=t.highlight,
+                                  thickness=8)
+
+    def apply_theme(self, theme):
+        """Rebuild the tab in another theme, keeping what the user typed and the last status."""
+        state = self.save_state()
+        for variable, trace_id in self.traces:
+            variable.trace_remove("write", trace_id)
+        self.traces = []
+        for child in self.winfo_children():
+            child.destroy()
+        self.theme = theme
+        self.configure(bg=theme.bg)
+        self.style_progress()
+        self.build()
+        self.restore_state(state)
+
+    def save_state(self):
+        return {
+            "folder": self.folder_path_entry.get(),
+            "status": (self.status_text, self.status_role),
+            "progress": self.progress["value"],
+            "open_folder": bool(self.open_folder_button.winfo_manager()),
+        }
+
+    def restore_state(self, state):
+        self.folder_path_entry.delete(0, tk.END)
+        self.folder_path_entry.insert(0, state["folder"])
+        self.set_status(*state["status"])
+        self.progress["value"] = state["progress"]
+        if state["open_folder"]:
+            self.open_folder_button.pack(side="right")
+
+    def build(self):
+        """Create the tab's widgets in the current theme."""
+        raise NotImplementedError
+
+    def trace(self, variable, callback):
+        """Run callback whenever variable changes, until the tab is rebuilt."""
+        self.traces.append((variable, variable.trace_add("write", lambda *_: callback())))
 
     def start(self):
         """The tab's main action, run by its big button and the Enter key."""
@@ -362,8 +405,8 @@ class BaseTab(tk.Frame):
             menu.add_radiobutton(label=value, variable=variable, value=value)
         button.config(menu=menu)
         # Show the current value with a dropdown arrow (the native indicator looks out of place)
-        show_value = lambda *_: button.config(text=f"{variable.get()}  ▾")
-        variable.trace_add("write", show_value)
+        show_value = lambda: button.config(text=f"{variable.get()}  ▾")
+        self.trace(variable, show_value)
         show_value()
         return button
 
@@ -382,9 +425,9 @@ class BaseTab(tk.Frame):
         """The save folder, or None (after telling the user why) if it's missing or doesn't exist."""
         folder_path = self.folder_path_entry.get().strip()
         if not folder_path:
-            self.set_status("Please select a folder to save the media.", self.theme.error)
+            self.set_status("Please select a folder to save the media.", "error")
         elif not os.path.isdir(folder_path):
-            self.set_status("That folder doesn't exist.", self.theme.error)
+            self.set_status("That folder doesn't exist.", "error")
         else:
             return folder_path
         self.folder_path_entry.focus_set()
@@ -394,19 +437,21 @@ class BaseTab(tk.Frame):
         if self.last_folder and os.path.isdir(self.last_folder):
             os.startfile(self.last_folder)
 
-    def set_status(self, text, color=None):
-        self.status_label.config(text=text, fg=color or self.theme.muted)
+    def set_status(self, text, role="muted"):
+        """Show a status message. role is the Theme color to use: muted, text, success, warning or error."""
+        self.status_text, self.status_role = text, role
+        self.status_label.config(text=text, fg=getattr(self.theme, role))
 
     def update_progress(self, percent, text):
         self.stop_busy()
         self.progress["value"] = percent
-        self.set_status(text, self.theme.text)
+        self.set_status(text, "text")
 
     def start_busy(self, text):
         # Moving bar for steps that don't report progress, like downloading only part of a video
         self.progress.config(mode="indeterminate")
         self.progress.start(12)
-        self.set_status(text, self.theme.text)
+        self.set_status(text, "text")
 
     def stop_busy(self):
         if str(self.progress["mode"]) == "indeterminate":
@@ -469,7 +514,7 @@ class ConverterTab(BaseTab):
         self.build_status(left)
 
         self.build_options(card)
-        self.select_media("audio")
+        self.select_media(self.media.get())
 
     def build_extra_options(self, grid):
         """Hook for platform-specific controls in the options card, below the built-in ones (row 2)."""
@@ -500,7 +545,7 @@ class ConverterTab(BaseTab):
 
         # Keep the toggle labels in sync with the chosen format and quality
         for variable in (self.audio_format, self.video_quality):
-            variable.trace_add("write", lambda *_: self.update_toggle_labels())
+            self.trace(variable, self.update_toggle_labels)
 
     def make_time_entry(self, parent, placeholder):
         # Small entry that shows a grey placeholder ("start"/"end") while it's empty
@@ -525,6 +570,19 @@ class ConverterTab(BaseTab):
         entry.bind("<FocusIn>", on_focus_in)
         entry.bind("<FocusOut>", on_focus_out)
         return entry
+
+    def save_state(self):
+        return {**super().save_state(), "url": self.url_entry.get(),
+                "trim": (self.time_value(self.trim_start), self.time_value(self.trim_end))}
+
+    def restore_state(self, state):
+        super().restore_state(state)
+        self.url_entry.insert(0, state["url"])
+        for entry, value in zip((self.trim_start, self.trim_end), state["trim"]):
+            if value:
+                entry.delete(0, tk.END)
+                entry.insert(0, value)
+                entry.config(fg=self.theme.text)
 
     def time_value(self, entry):
         value = entry.get().strip()
@@ -714,21 +772,21 @@ class ConverterTab(BaseTab):
             self.last_folder = os.path.dirname(self.saved_files[-1]) if self.saved_files else info
             self.progress["value"] = 100
             saved = len(self.saved_files)
-            text, color = f"✓  {self.output_name()} saved successfully", self.theme.success
+            text, role = f"✓  {self.output_name()} saved successfully", "success"
             if self.playlist_total or saved > 1:
                 missing = max((self.playlist_total or saved) - saved, 0)
                 if missing:
                     text = f"✓  Saved {saved} of {saved + missing} files   ·   {missing} couldn't be downloaded"
-                    color = self.theme.warning
+                    role = "warning"
                 else:
                     text = f"✓  Saved all {saved} {self.output_name()} files"
             if note:
-                text, color = f"{text}   ·   {note}", self.theme.warning
-            self.set_status(text, color)
+                text, role = f"{text}   ·   {note}", "warning"
+            self.set_status(text, role)
             self.open_folder_button.pack(side="right")
         else:
             self.progress["value"] = 0
-            self.set_status("✕  Download failed", self.theme.error)
+            self.set_status("✕  Download failed", "error")
             messagebox.showerror("Error", f"An error occurred while downloading the {self.output_name()}: "
                                           f"{self.friendly_error(info)}")
 
@@ -737,7 +795,7 @@ class ConverterTab(BaseTab):
             return
         url = self.url_entry.get().strip()
         if not url:
-            self.set_status(f"Please enter a {self.platform} URL.", self.theme.error)
+            self.set_status(f"Please enter a {self.platform} URL.", "error")
             self.url_entry.focus_set()
             return
         folder_path = self.checked_folder()
@@ -746,7 +804,7 @@ class ConverterTab(BaseTab):
         try:
             self.trim_range()
         except ValueError as e:
-            self.set_status(str(e), self.theme.error)
+            self.set_status(str(e), "error")
             self.trim_start.focus_set()
             return
 
@@ -754,7 +812,7 @@ class ConverterTab(BaseTab):
         if self.trim_range():
             self.start_busy("Downloading the selected part…")
         else:
-            self.set_status("Starting download…", self.theme.text)
+            self.set_status("Starting download…", "text")
 
         ydl_opts = self.build_ydl_options(folder_path)
         threading.Thread(target=self.run_download, args=(url, folder_path, ydl_opts), daemon=True).start()
@@ -788,8 +846,11 @@ class InstagramTab(ConverterTab):
         bar.pack(anchor="w", pady=(2, 2))
         draw_gradient(bar, width, 4, INSTAGRAM_GRADIENT)
 
+    def __init__(self, master, platform, theme):
+        self.browser = tk.StringVar(master, value="None")  # Before building, which shows it
+        super().__init__(master, platform, theme)
+
     def build_extra_options(self, grid):
-        self.browser = tk.StringVar(value="None")
         cell = self.option_field(grid, "USE LOGIN FROM", 2, 0)
         self.make_dropdown(cell, self.browser, self.browsers).pack(anchor="w", pady=(6, 0))
 
@@ -901,7 +962,7 @@ class LocalFileTab(BaseTab):
         tk.Label(card, text="New files are saved next to the originals by default and never overwrite "
                             "anything.", bg=t.surface, fg=t.muted, font=(FONT, 9), justify="left",
                  wraplength=250).pack(anchor="w", pady=(4, 0))
-        self.output_format.trace_add("write", lambda *_: self.update_option_states())
+        self.trace(self.output_format, self.update_option_states)
         self.update_option_states()
 
     def update_option_states(self):
@@ -917,24 +978,33 @@ class LocalFileTab(BaseTab):
         if not files:
             return
         self.files = list(files)
+        self.show_files()
+        # Save next to the originals by default
+        self.folder_path_entry.delete(0, tk.END)
+        self.folder_path_entry.insert(0, os.path.dirname(self.files[0]))
+        self.open_folder_button.pack_forget()
+        self.progress["value"] = 0
+        count = len(self.files)
+        self.set_status(f"{count} file{'s' if count > 1 else ''} ready to convert")
+
+    def show_files(self):
         names = [os.path.basename(f) for f in self.files]
         text = names[0] if len(names) == 1 else f"{len(names)} files: {', '.join(names)}"
         self.files_entry.config(state="normal")
         self.files_entry.delete(0, tk.END)
         self.files_entry.insert(0, text)
         self.files_entry.config(state="readonly")
-        # Save next to the originals by default
-        self.folder_path_entry.delete(0, tk.END)
-        self.folder_path_entry.insert(0, os.path.dirname(self.files[0]))
-        self.open_folder_button.pack_forget()
-        self.progress["value"] = 0
-        self.set_status(f"{len(names)} file{'s' if len(names) > 1 else ''} ready to convert")
+
+    def restore_state(self, state):
+        super().restore_state(state)
+        if self.files:
+            self.show_files()
 
     def start(self):
         if self.running:
             return
         if not self.files:
-            self.set_status("Please choose one or more files to convert.", self.theme.error)
+            self.set_status("Please choose one or more files to convert.", "error")
             return
         folder_path = self.checked_folder()
         if not folder_path:
@@ -998,15 +1068,15 @@ class LocalFileTab(BaseTab):
             self.progress["value"] = 100
             if failed:
                 self.set_status(f"✓  Converted {len(converted)} of {total} files   ·   "
-                                f"{len(failed)} failed", self.theme.warning)
+                                f"{len(failed)} failed", "warning")
             elif total > 1:
-                self.set_status(f"✓  Converted all {total} files to {output_format}", self.theme.success)
+                self.set_status(f"✓  Converted all {total} files to {output_format}", "success")
             else:
-                self.set_status(f"✓  Converted to {output_format}", self.theme.success)
+                self.set_status(f"✓  Converted to {output_format}", "success")
             self.open_folder_button.pack(side="right")
         else:
             self.progress["value"] = 0
-            self.set_status("✕  Conversion failed", self.theme.error)
+            self.set_status("✕  Conversion failed", "error")
         if failed:
             messagebox.showerror("Error", "These files couldn't be converted:\n\n" + "\n".join(failed))
 
