@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import threading
+import winreg
 import tkinter as tk
 import tkinter.font as tkfont
 from dataclasses import dataclass
@@ -35,23 +36,49 @@ class Theme:
     error: str
 
 
-# Each site's tab uses that site's own colors
-YOUTUBE_THEME = Theme(  # White page, YouTube red, near-black text
-    bg="#FFFFFF", surface="#F2F2F2", surface_hover="#E5E5E5", surface_raised="#D9D9D9",
-    text="#0F0F0F", muted="#606060", accent="#FF0000", accent_hover="#CC0000", accent_fg="#FFFFFF",
-    highlight="#FF0000", button_fg="#0F0F0F", success="#188038", warning="#B06000", error="#C5221F")
-INSTAGRAM_THEME = Theme(  # White page, Instagram pink, with the logo gradient under the title
-    bg="#FFFFFF", surface="#EFEFEF", surface_hover="#DBDBDB", surface_raised="#C7C7C7",
-    text="#262626", muted="#737373", accent="#E1306C", accent_hover="#C13584", accent_fg="#FFFFFF",
-    highlight="#E1306C", button_fg="#C13584", success="#2E7D32", warning="#B26A00", error="#ED4956")
-TIKTOK_THEME = Theme(  # Black page, TikTok red buttons and cyan highlights
-    bg="#000000", surface="#161823", surface_hover="#25262F", surface_raised="#33343D",
-    text="#FFFFFF", muted="#8A8B91", accent="#FE2C55", accent_hover="#FF4D70", accent_fg="#FFFFFF",
-    highlight="#25F4EE", button_fg="#25F4EE", success="#4ADE80", warning="#FACC15", error="#FF5C77")
-FILES_THEME = Theme(  # The app's own dark teal
-    bg="#0B1F24", surface="#0D2A30", surface_hover="#12404A", surface_raised="#185463",
-    text="#E6F4F7", muted="#7FA7AF", accent="#2EA9BF", accent_hover="#3CC3DA", accent_fg="#0B1F24",
-    highlight="#2EA9BF", button_fg="#2EA9BF", success="#5BD08A", warning="#E8B94A", error="#E5736B")
+# Each site's tab uses that site's own colors, in a light and a dark version based on the site's own modes
+THEMES = {
+    "YouTube": {
+        "light": Theme(  # White page, YouTube red, near-black text
+            bg="#FFFFFF", surface="#F2F2F2", surface_hover="#E5E5E5", surface_raised="#D9D9D9",
+            text="#0F0F0F", muted="#606060", accent="#FF0000", accent_hover="#CC0000", accent_fg="#FFFFFF",
+            highlight="#FF0000", button_fg="#0F0F0F", success="#188038", warning="#B06000", error="#C5221F"),
+        "dark": Theme(  # YouTube's dark mode: near-black page and grey surfaces
+            bg="#0F0F0F", surface="#272727", surface_hover="#3F3F3F", surface_raised="#4D4D4D",
+            text="#F1F1F1", muted="#AAAAAA", accent="#FF0000", accent_hover="#CC0000", accent_fg="#FFFFFF",
+            highlight="#FF0000", button_fg="#F1F1F1", success="#81C995", warning="#FDD663", error="#F28B82"),
+    },
+    "Instagram": {
+        "light": Theme(  # White page, Instagram pink, with the logo gradient under the title
+            bg="#FFFFFF", surface="#EFEFEF", surface_hover="#DBDBDB", surface_raised="#C7C7C7",
+            text="#262626", muted="#737373", accent="#E1306C", accent_hover="#C13584", accent_fg="#FFFFFF",
+            highlight="#E1306C", button_fg="#C13584", success="#2E7D32", warning="#B26A00", error="#ED4956"),
+        "dark": Theme(  # Instagram's dark mode: black page with dark grey surfaces
+            bg="#000000", surface="#262626", surface_hover="#363636", surface_raised="#474747",
+            text="#F5F5F5", muted="#A8A8A8", accent="#E1306C", accent_hover="#F0568A", accent_fg="#FFFFFF",
+            highlight="#E1306C", button_fg="#F0568A", success="#58C322", warning="#F5B342", error="#ED4956"),
+    },
+    "TikTok": {
+        "light": Theme(  # TikTok's white web layout, with its red buttons and cyan highlights
+            bg="#FFFFFF", surface="#F1F1F2", surface_hover="#E3E3E4", surface_raised="#D0D1D3",
+            text="#161823", muted="#75767C", accent="#FE2C55", accent_hover="#E5244B", accent_fg="#FFFFFF",
+            highlight="#20D5EC", button_fg="#161823", success="#1E8E3E", warning="#B06000", error="#D7263D"),
+        "dark": Theme(  # Black page, TikTok red buttons and cyan highlights
+            bg="#000000", surface="#161823", surface_hover="#25262F", surface_raised="#33343D",
+            text="#FFFFFF", muted="#8A8B91", accent="#FE2C55", accent_hover="#FF4D70", accent_fg="#FFFFFF",
+            highlight="#25F4EE", button_fg="#25F4EE", success="#4ADE80", warning="#FACC15", error="#FF5C77"),
+    },
+    "Files": {
+        "light": Theme(  # The app's own teal on a pale background
+            bg="#F4FAFB", surface="#E3F1F4", surface_hover="#CDE5EA", surface_raised="#B5D8DF",
+            text="#0B1F24", muted="#4E6E75", accent="#1F8FA3", accent_hover="#187888", accent_fg="#FFFFFF",
+            highlight="#1F8FA3", button_fg="#187888", success="#1E7E45", warning="#9A6A00", error="#C0392B"),
+        "dark": Theme(  # The app's own dark teal
+            bg="#0B1F24", surface="#0D2A30", surface_hover="#12404A", surface_raised="#185463",
+            text="#E6F4F7", muted="#7FA7AF", accent="#2EA9BF", accent_hover="#3CC3DA", accent_fg="#0B1F24",
+            highlight="#2EA9BF", button_fg="#2EA9BF", success="#5BD08A", warning="#E8B94A", error="#E5736B"),
+    },
+}
 INSTAGRAM_GRADIENT = ["#FEDA75", "#FA7E1E", "#D62976", "#962FBF", "#4F5BD5"]
 TIKTOK_CYAN = "#25F4EE"
 
@@ -70,6 +97,7 @@ MEDIA_FILE_TYPES = [
 ]
 
 FFMPEG_DIR = "C:/ffmpeg/bin"
+SETTINGS_PATH = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "YTtoMP3", "settings.json")
 
 
 class HoverButton(tk.Button):
@@ -87,6 +115,33 @@ class HoverButton(tk.Button):
         self.default_bg = bg
         self.hover_bg = hover_bg
         self.config(bg=bg, fg=fg, activebackground=hover_bg, activeforeground=fg)
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(settings):
+    try:
+        os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+            json.dump(settings, f)
+    except OSError:
+        pass  # Not being able to remember the setting shouldn't stop the app
+
+
+def windows_prefers_dark():
+    """Whether Windows is set to dark mode for apps."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        return False
 
 
 def hex_to_rgb(color):
@@ -1137,6 +1192,8 @@ class App(tk.Tk):
         self.overrideredirect(True)
         self.iconbitmap("./images/app_logo.ico")
         ttk.Style(self).theme_use("clam")
+        # Use the light/dark mode picked last time, or follow Windows on the first run
+        self.mode = load_settings().get("mode") or ("dark" if windows_prefers_dark() else "light")
 
         # The 1px gap around root_frame shows the window's background as a border
         self.root_frame = tk.Frame(self)
@@ -1177,6 +1234,10 @@ class App(tk.Tk):
         self.minimize_button = HoverButton(self.title_bar, bg="white", hover_bg="white", fg="black", text="—",
                                            font=(FONT, 10), width=4, command=self.minimize)
         self.minimize_button.pack(side="right", fill="y")
+        # Shows the mode it switches to, e.g. "☾  Dark" while in light mode
+        self.mode_button = HoverButton(self.title_bar, bg="white", hover_bg="white", fg="black",
+                                       font=(FONT, 9, "bold"), padx=12, command=self.toggle_mode)
+        self.mode_button.pack(side="right", fill="y", padx=(0, 6))
 
         # Let the user drag the borderless window around by its title bar
         for widget in (self.title_bar, self.title_label):
@@ -1201,10 +1262,10 @@ class App(tk.Tk):
         content.grid_rowconfigure(0, weight=1)
         content.grid_columnconfigure(0, weight=1)
         self.tabs = {
-            "YouTube": YouTubeTab(content, "YouTube", YOUTUBE_THEME),
-            "Instagram": InstagramTab(content, "Instagram", INSTAGRAM_THEME),
-            "TikTok": TikTokTab(content, "TikTok", TIKTOK_THEME),
-            "Files": LocalFileTab(content, FILES_THEME),
+            "YouTube": YouTubeTab(content, "YouTube", THEMES["YouTube"][self.mode]),
+            "Instagram": InstagramTab(content, "Instagram", THEMES["Instagram"][self.mode]),
+            "TikTok": TikTokTab(content, "TikTok", THEMES["TikTok"][self.mode]),
+            "Files": LocalFileTab(content, THEMES["Files"][self.mode]),
         }
         for tab in self.tabs.values():
             tab.grid(row=0, column=0, sticky="nsew")
@@ -1224,6 +1285,7 @@ class App(tk.Tk):
             self.sidebar_items[name] = item
 
     def show_tab(self, name):
+        self.current_name = name
         self.current_tab = self.tabs[name]
         self.current_tab.tkraise()
         theme = self.current_tab.theme
@@ -1240,8 +1302,23 @@ class App(tk.Tk):
             line.config(bg=theme.surface_hover)
         self.minimize_button.set_colors(theme.bg, theme.surface_hover, theme.text)
         self.close_button.set_colors(theme.bg, "#E81123", theme.text)
+        self.mode_button.set_colors(theme.bg, theme.surface_hover, theme.text)
+        self.mode_button.config(text="☀  Light" if self.mode == "dark" else "☾  Dark")
         for item_name, item in self.sidebar_items.items():
             item.set_style(theme, item_name == name)
+
+    def toggle_mode(self):
+        # Rebuilding a tab mid-download would cut off its progress updates
+        if any(tab.running for tab in self.tabs.values()):
+            self.current_tab.set_status("Wait for the download or conversion to finish before switching modes.",
+                                        "warning")
+            return
+        self.mode = "light" if self.mode == "dark" else "dark"
+        for name, tab in self.tabs.items():
+            tab.apply_theme(THEMES[name][self.mode])
+            self.sidebar_items[name].tab_theme = tab.theme
+        self.show_tab(self.current_name)
+        save_settings({**load_settings(), "mode": self.mode})
 
     def place_window(self):
         # Size the window to its content and center it in the screen's usable area (above the taskbar)
