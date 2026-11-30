@@ -1,11 +1,13 @@
 import ctypes
 import ctypes.wintypes
+import io
 import math
 import os
 import json
 import re
 import subprocess
 import threading
+import urllib.request
 import winreg
 import tkinter as tk
 import tkinter.font as tkfont
@@ -15,6 +17,11 @@ from tkinter import filedialog
 from tkinter import messagebox
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import download_range_func
+
+try:
+    from PIL import Image, ImageTk
+except ImportError:  # Thumbnails are optional; search results still work without them
+    Image = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +104,7 @@ MEDIA_FILE_TYPES = [
 ]
 
 FFMPEG_DIR = "C:/ffmpeg/bin"
+THUMBNAIL_SIZE = (96, 54)
 SETTINGS_PATH = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "YTtoMP3", "settings.json")
 
 
@@ -162,6 +170,32 @@ def draw_gradient(canvas, width, height, stops):
         mix = position - index
         color = "#%02x%02x%02x" % tuple(round(a + (b - a) * mix) for a, b in zip(start, end))
         canvas.create_line(x, 0, x, height, fill=color)
+
+
+def is_link(text):
+    """Whether the YouTube box holds a link to download, rather than words to search for."""
+    return bool(re.match(r"(https?://|www\.)", text, re.I)) or "youtube.com/" in text or "youtu.be/" in text
+
+
+def shorten(text, limit):
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def format_duration(seconds):
+    if not seconds:
+        return ""
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def format_views(count):
+    if count is None:
+        return ""
+    for limit, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if count >= limit:
+            return f"{count / limit:.1f}".rstrip("0").rstrip(".") + f"{suffix} views"
+    return f"{count} views"
 
 
 def parse_time(text):
@@ -356,8 +390,12 @@ class BaseTab(tk.Frame):
         card.pack_propagate(False)
         inner = tk.Frame(card, bg=t.surface)
         inner.pack(fill="both", expand=True, padx=20, pady=18)
-        tk.Label(inner, text=card_title, bg=t.surface, fg=t.text, font=(FONT, 11, "bold")).pack(anchor="w",
-                                                                                               pady=(0, 12))
+        # Header row with the card's title, and room on the right for a button
+        self.card_header = tk.Frame(inner, bg=t.surface)
+        self.card_header.pack(fill="x", pady=(0, 12))
+        self.card_title = tk.Label(self.card_header, text=card_title, bg=t.surface, fg=t.text,
+                                   font=(FONT, 11, "bold"))
+        self.card_title.pack(side="left")
         return left, inner
 
     def build_title(self, body, title):
@@ -518,6 +556,7 @@ class ConverterTab(BaseTab):
     """One converter page: format, link, save folder and download button, with an options card beside them."""
 
     url_label = "URL"
+    subtitle = "Paste a link, pick a format, and hit download."
     supports_playlists = True
     file_name = '%(title)s'  # yt-dlp output template, without the folder or extension
 
@@ -541,8 +580,7 @@ class ConverterTab(BaseTab):
 
     def build(self):
         t = self.theme
-        left, card = self.build_layout(f"{self.platform} to MP3/MP4 Converter",
-                                       "Paste a link, pick a format, and hit download.", "Options")
+        left, card = self.build_layout(f"{self.platform} to MP3/MP4 Converter", self.subtitle, "Options")
 
         # Audio/video toggle
         self.section_label(left, "FORMAT")
@@ -568,7 +606,10 @@ class ConverterTab(BaseTab):
         self.build_action_button(left, "Download")
         self.build_status(left)
 
-        self.build_options(card)
+        # The options live in their own view, so a tab can swap it for something else (like search results)
+        self.options_view = tk.Frame(card, bg=t.surface)
+        self.options_view.pack(fill="both", expand=True)
+        self.build_options(self.options_view)
         self.select_media(self.media.get())
 
     def build_extra_options(self, grid):
@@ -874,6 +915,258 @@ class ConverterTab(BaseTab):
 
 
 class YouTubeTab(ConverterTab):
+    """YouTube's box takes a link to download, or words to search YouTube with. Results replace the options
+    card until the user switches back."""
+
+    url_label = "URL OR SEARCH"
+    subtitle = "Paste a link or search YouTube, pick a format, and hit download."
+    page_size = 10
+
+    def __init__(self, master, platform, theme):
+        # Search state lives outside the widgets, so it survives switching between light and dark mode
+        self.query = ""
+        self.results = []
+        self.selected_id = None
+        self.showing_results = False
+        self.thumbnail_cache = {}  # video id -> downloaded thumbnail, so it's only fetched once
+        self.thumbnail_labels = {}
+        self.thumbnail_photos = {}
+        super().__init__(master, platform, theme)
+
+    def build(self):
+        super().build()
+        # What the box holds decides what the big button does: download a link, or search for words
+        self.url_text = tk.StringVar(self)
+        self.url_entry.config(textvariable=self.url_text)
+        self.trace(self.url_text, self.update_action_text)
+        self.view_button = self.make_button(self.card_header, "", self.toggle_card_view,
+                                            font=(FONT, 9, "bold"), width=0, padx=8)
+        self.build_results_view()
+        self.show_card_view(self.showing_results)
+
+    def build_results_view(self):
+        t = self.theme
+        if Image:
+            self.thumbnail_placeholder = tk.PhotoImage(width=THUMBNAIL_SIZE[0], height=THUMBNAIL_SIZE[1])
+        self.results_view = tk.Frame(self.options_view.master, bg=t.surface)
+        self.query_label = tk.Label(self.results_view, bg=t.surface, fg=t.muted, font=(FONT, 9), anchor="w")
+        self.query_label.pack(fill="x", pady=(0, 8))
+
+        # A scrollable list: a canvas holding a frame of result rows, with a themed scrollbar
+        scroll_style = "YouTube.Vertical.TScrollbar"
+        ttk.Style(self).configure(scroll_style, troughcolor=t.surface, background=t.surface_hover,
+                                  bordercolor=t.surface, lightcolor=t.surface_hover, darkcolor=t.surface_hover,
+                                  arrowcolor=t.muted, gripcount=0)
+        scrollbar = ttk.Scrollbar(self.results_view, orient="vertical", style=scroll_style)
+        scrollbar.pack(side="right", fill="y")
+        self.results_canvas = tk.Canvas(self.results_view, bg=t.surface, highlightthickness=0, bd=0,
+                                        yscrollcommand=scrollbar.set)
+        self.results_canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.config(command=self.results_canvas.yview)
+        self.results_list = tk.Frame(self.results_canvas, bg=t.surface)
+        window = self.results_canvas.create_window(0, 0, window=self.results_list, anchor="nw")
+        self.results_list.bind("<Configure>", lambda e: self.results_canvas.config(
+            scrollregion=self.results_canvas.bbox("all")))
+        self.results_canvas.bind("<Configure>", lambda e: self.results_canvas.itemconfig(window, width=e.width))
+        self.bind_wheel(self.results_canvas)
+        self.show_results()
+
+    def bind_wheel(self, widget):
+        # Every widget in the list scrolls it, since the rows cover the canvas underneath them
+        widget.bind("<MouseWheel>", lambda e: self.results_canvas.yview_scroll(-e.delta // 120, "units"))
+
+    def show_results(self, keep_position=False):
+        position = self.results_canvas.yview()[0]
+        for child in self.results_list.winfo_children():
+            child.destroy()
+        self.result_rows = {}
+        self.thumbnail_labels = {}
+        self.thumbnail_photos = {}
+        for video in self.results:
+            self.add_result_row(video)
+        if self.results:
+            more = self.make_button(self.results_list, "Load more results", self.load_more, width=0, pady=6)
+            more.pack(fill="x", pady=(4, 2))
+            self.bind_wheel(more)
+        self.query_label.config(text=f"for “{shorten(self.query, 34)}”")
+        self.paint_rows()
+        self.results_canvas.update_idletasks()
+        self.results_canvas.yview_moveto(position if keep_position else 0)
+
+    def add_result_row(self, video):
+        t = self.theme
+        row = tk.Frame(self.results_list, bg=t.surface, cursor="hand2")
+        row.pack(fill="x", pady=(0, 4))
+        marker = tk.Frame(row, width=3)
+        marker.pack(side="left", fill="y")
+        thumbnail = None
+        if Image:
+            # Grey placeholder until the thumbnail arrives
+            thumbnail = tk.Label(row, image=self.thumbnail_placeholder, bg=t.surface_hover, bd=0)
+            thumbnail.pack(side="left", padx=(6, 0), pady=6, anchor="n")
+            self.thumbnail_labels[video["id"]] = thumbnail
+            self.load_thumbnail(video["id"])
+        details = tk.Frame(row, bg=t.surface)
+        details.pack(side="left", fill="x", expand=True, padx=(8, 4), pady=6)
+        title_length = 55 if Image else 70
+        title = tk.Label(details, text=shorten(video.get("title") or "Untitled", title_length), bg=t.surface, fg=t.text,
+                         font=(FONT, 9, "bold"), justify="left", anchor="w", wraplength=self.title_width())
+        title.pack(fill="x")
+        live = video.get("live_status") == "is_live"
+        facts = [video.get("channel") or video.get("uploader") or "",
+                 "● LIVE" if live else format_duration(video.get("duration")), format_views(video.get("view_count"))]
+        meta = tk.Label(details, text="  ·  ".join(f for f in facts if f), bg=t.surface,
+                        fg=t.error if live else t.muted, font=(FONT, 8), justify="left", anchor="w",
+                        wraplength=self.title_width())
+        meta.pack(fill="x")
+
+        widgets = [row, marker, details, title, meta]
+        # The thumbnail reacts to clicks too, but keeps its own background
+        for widget in widgets + ([thumbnail] if thumbnail else []):
+            widget.bind("<Button-1>", lambda e, v=video["id"]: self.select_result(v))
+            widget.bind("<Double-Button-1>", lambda e, v=video["id"]: self.select_result(v, download=True))
+            widget.bind("<Enter>", lambda e, v=video["id"]: self.paint_rows(hover=v))
+            widget.bind("<Leave>", lambda e: self.paint_rows())
+            self.bind_wheel(widget)
+        self.result_rows[video["id"]] = widgets
+        return row
+
+    def title_width(self):
+        return 225 - (THUMBNAIL_SIZE[0] + 14 if Image else 0)
+
+    def load_thumbnail(self, video_id):
+        if video_id in self.thumbnail_cache:
+            self.show_thumbnail(video_id)
+        else:
+            threading.Thread(target=self.fetch_thumbnail, args=(video_id,), daemon=True).start()
+
+    def fetch_thumbnail(self, video_id):
+        # Runs in the background. Only Pillow work happens here; Tk images are made on the main thread.
+        try:
+            url = f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg"
+            with urllib.request.urlopen(url, timeout=10) as response:
+                image = Image.open(io.BytesIO(response.read())).convert("RGB")
+            image = image.resize(THUMBNAIL_SIZE, Image.LANCZOS)
+        except (OSError, ValueError):
+            return  # Leave the placeholder
+        try:
+            self.after(0, self.thumbnail_loaded, video_id, image)
+        except (RuntimeError, tk.TclError):
+            pass  # The app was closed while it downloaded
+
+    def thumbnail_loaded(self, video_id, image):
+        self.thumbnail_cache[video_id] = image
+        self.show_thumbnail(video_id)
+
+    def show_thumbnail(self, video_id):
+        label = self.thumbnail_labels.get(video_id)
+        if label and label.winfo_exists():
+            # Tk only shows an image while Python keeps a reference to it
+            self.thumbnail_photos[video_id] = ImageTk.PhotoImage(self.thumbnail_cache[video_id])
+            label.config(image=self.thumbnail_photos[video_id])
+
+    def paint_rows(self, hover=None):
+        t = self.theme
+        for video_id, (row, marker, *rest) in self.result_rows.items():
+            selected = video_id == self.selected_id
+            bg = t.surface_hover if selected or video_id == hover else t.surface
+            for widget in (row, *rest):
+                widget.config(bg=bg)
+            marker.config(bg=t.accent if selected else bg)
+
+    def show_card_view(self, results):
+        """Show the search results in the card, or the options."""
+        self.showing_results = results and bool(self.results)
+        if self.showing_results:
+            self.options_view.pack_forget()
+            self.results_view.pack(fill="both", expand=True)
+            self.card_title.config(text="Results")
+            self.view_button.config(text="⚙  Options")
+        else:
+            self.results_view.pack_forget()
+            self.options_view.pack(fill="both", expand=True)
+            self.card_title.config(text="Options")
+            self.view_button.config(text="☰  Results")
+        # The switch button only matters once there are results to go back to
+        if self.results:
+            self.view_button.pack(side="right")
+        else:
+            self.view_button.pack_forget()
+
+    def toggle_card_view(self):
+        self.show_card_view(not self.showing_results)
+
+    def update_action_text(self):
+        text = self.url_text.get().strip()
+        self.action_text = "Search" if text and not is_link(text) else "Download"
+        if not self.running:
+            self.action_button.config(text=self.action_text)
+
+    # ---------- Searching ----------
+
+    def start(self):
+        if self.running:
+            return
+        text = self.url_entry.get().strip()
+        if not text:
+            self.set_status("Type a YouTube link, or words to search for.", "error")
+            self.url_entry.focus_set()
+            return
+        if not is_link(text):
+            self.search(text)
+            return
+        chosen = next((v for v in self.results if v["id"] == self.selected_id and v["id"] in text), None)
+        if chosen and chosen.get("live_status") == "is_live":
+            self.set_status("That's a live stream, so it can only be downloaded after it ends.", "warning")
+            return
+        super().start()
+
+    def select_result(self, video_id, download=False):
+        self.selected_id = video_id
+        self.paint_rows()
+        self.url_text.set(f"https://www.youtube.com/watch?v={video_id}")
+        if download:
+            self.start()
+
+    def search(self, query, count=None):
+        self.set_running(True, "Searching…")
+        self.start_busy(f"Searching YouTube for “{shorten(query, 40)}”…")
+        threading.Thread(target=self.run_search, args=(query, count or self.page_size), daemon=True).start()
+
+    def load_more(self):
+        if not self.running:
+            self.search(self.query, len(self.results) + self.page_size)
+
+    def run_search(self, query, count):
+        # extract_flat lists the results without loading every video's details, which keeps it quick
+        ydl_opts = {'quiet': True, 'skip_download': True, 'extract_flat': 'in_playlist', 'logger': ErrorLog(),
+                    'socket_timeout': 15, 'js_runtimes': {'deno': {}, 'node': {}}}
+        try:
+            with YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(f"ytsearch{count}:{query}", download=False)
+            videos = [entry for entry in info.get("entries") or [] if entry.get("id")]
+        except Exception as e:
+            self.after(0, self.search_finished, query, None, str(e))
+            return
+        self.after(0, self.search_finished, query, videos, None)
+
+    def search_finished(self, query, videos, error):
+        self.set_running(False)
+        if error is not None:
+            self.set_status("✕  Couldn't search YouTube. Check your internet connection and try again.", "error")
+            return
+        if not videos:
+            self.set_status(f"No results for “{shorten(query, 40)}”.", "warning")
+            return
+        more_of_same = query == self.query
+        if not more_of_same:
+            self.selected_id = None
+        self.query = query
+        self.results = list({video["id"]: video for video in videos}.values())  # Drop duplicates
+        self.show_card_view(True)
+        self.show_results(keep_position=more_of_same)
+        self.set_status(f"{len(self.results)} results. Click one to choose it, or double-click to download it.")
+
     def build_title(self, body, title):
         # Like YouTube's logo: a white play symbol on a red badge, next to near-black text
         t = self.theme

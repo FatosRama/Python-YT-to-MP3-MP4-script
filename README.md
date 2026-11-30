@@ -10,7 +10,7 @@ The goal of this project is to keep things quick and beginner-friendly: a clean 
 
 ## Supported sites
 
-- **YouTube** – videos and whole playlists to audio or MP4.
+- **YouTube** – videos and whole playlists to audio or MP4. You can also type words instead of a link and press **Search**: the results (with thumbnails) appear on the right. Click a result to choose it, or double-click it to download it straight away. Use **⚙ Options** / **☰ Results** to switch between the options and the results.
 - **Instagram** – public reels download without a login. For private or restricted posts, log in to Instagram in your browser and pick that browser under "Use login from" (Firefox works best).
 - **TikTok** – public videos to audio or MP4, without the TikTok watermark.
 
@@ -32,6 +32,7 @@ The **Files** tab converts audio and video that's already on your computer, with
 ## Requirements
 
 - Python with `yt-dlp` installed: `pip install -U "yt-dlp[default]"`
+- Optional: [Pillow](https://pypi.org/project/pillow/) (`pip install pillow`) to show thumbnails in YouTube search results. Without it, the results are shown as text.
 - [FFmpeg](https://ffmpeg.org/) in `C:/ffmpeg/bin`, used to convert audio, merge video and audio, trim, embed cover art and subtitles, and for the Files tab.
 - [Node.js](https://nodejs.org/) or [Deno](https://deno.com/), which yt-dlp needs to download from YouTube.
 
