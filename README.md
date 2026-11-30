@@ -37,7 +37,11 @@ The **Files** tab converts audio and video that's already on your computer, with
 
 Start the app with `python main.py`.
 
-If downloads start failing (for example with `HTTP Error 403`), update yt-dlp with `pip install -U "yt-dlp[default]"`. These sites change often, and new yt-dlp releases fix that.
+### Automatic updates
+
+YouTube, Instagram and TikTok change often, and new yt-dlp releases keep up with them. So every time the app starts, a short loading screen checks for newer versions of its libraries (yt-dlp, yt-dlp-ejs and Pillow) and installs them before the app opens. It only updates these libraries, not anything else installed in your Python. If you're offline or the update fails, the app opens anyway with the versions you have.
+
+The `.exe` has its libraries built in, so it can't update them: build it again to pick up newer versions.
 
 ## Project layout
 
@@ -52,12 +56,14 @@ mediaconverter/
     downloader.py           yt-dlp options and downloads, and each site's rules
     search.py               YouTube search and thumbnails
     converter.py            FFmpeg conversions for the Files tab
+    updater.py              Finds and installs updates for the app's libraries
   ui/                       The window
     widgets.py              Shared buttons and sidebar items
     base_tab.py             What every tab has in common
     download_tabs.py        The YouTube, Instagram and TikTok tabs
     files_tab.py            The Files tab
     window.py               Title bar, sidebar and the light/dark switch
+    splash.py               The loading screen that runs the update check
 tests/                      Unit tests
 ```
 
