@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from mediaconverter.theme import FONT, THEMES
+from mediaconverter.paths import resource_path
 from mediaconverter.settings import load_settings, save_settings, windows_prefers_dark
 from mediaconverter.ui.widgets import HoverButton, SidebarItem
 from mediaconverter.ui.download_tabs import InstagramTab, TikTokTab, YouTubeTab
@@ -20,7 +21,7 @@ class App(tk.Tk):
         self.title("YouTube, Instagram & TikTok Converter")
         self.resizable(False, False)
         self.overrideredirect(True)
-        self.iconbitmap("./images/app_logo.ico")
+        self.iconbitmap(resource_path("images/app_logo.ico"))
         ttk.Style(self).theme_use("clam")
         # Use the light/dark mode picked last time, or follow Windows on the first run
         self.mode = load_settings().get("mode") or ("dark" if windows_prefers_dark() else "light")
@@ -48,7 +49,7 @@ class App(tk.Tk):
 
         self.logo_label = None
         try:
-            logo = tk.PhotoImage(file="./images/app_logo.png")
+            logo = tk.PhotoImage(file=resource_path("images/app_logo.png"))
             self.logo_image = logo.subsample(max(1, logo.width() // 28))
             self.logo_label = tk.Label(self.title_bar, image=self.logo_image)
             self.logo_label.pack(side="left", padx=(12, 6))

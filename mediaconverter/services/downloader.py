@@ -5,7 +5,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import download_range_func
 
 from mediaconverter.formats import time_label
-from mediaconverter.paths import FFMPEG_DIR
+from mediaconverter import paths
 
 # YouTube needs a JS runtime to unlock formats; yt-dlp only enables deno by default
 JS_RUNTIMES = {'deno': {}, 'node': {}}
@@ -68,6 +68,8 @@ class Site:
 
     def friendly_error(self, message, request):
         """Turn a yt-dlp error into something more helpful."""
+        if "ffmpeg" in message.lower() and "not found" in message.lower():
+            return paths.FFMPEG_MISSING
         return message
 
 
@@ -104,7 +106,7 @@ class Instagram(Site):
             return (f"Couldn't read the login from {request.login_browser}. Close the browser completely "
                     "and try again, or use Firefox (Chrome and Edge often lock their cookies).\n\n"
                     f"Details: {message}")
-        return message
+        return super().friendly_error(message, request)
 
 
 class TikTok(Site):
@@ -132,13 +134,12 @@ class TikTok(Site):
             return "This video is private or needs a login, so it can't be downloaded."
         if "unable to find video in feed" in lowered or "not available" in lowered:
             return "This video is unavailable. It may have been deleted, or the link may be wrong."
-        return message
+        return super().friendly_error(message, request)
 
 
 def build_options(site, request, progress_hooks=(), postprocessor_hooks=()):
     """The yt-dlp options for one download from site."""
     ydl_opts = {
-        'ffmpeg_location': FFMPEG_DIR,
         'socket_timeout': 30,
         'retries': 10,
         'fragment_retries': 10,
@@ -148,6 +149,8 @@ def build_options(site, request, progress_hooks=(), postprocessor_hooks=()):
         'quiet': True,
         'noprogress': True,
     }
+    if paths.FFMPEG_DIR:  # Otherwise yt-dlp looks for FFmpeg on the PATH itself
+        ydl_opts['ffmpeg_location'] = paths.FFMPEG_DIR
     if request.media == "audio":
         ydl_opts['format'] = 'bestaudio/best'
         ydl_opts['postprocessors'] = [{

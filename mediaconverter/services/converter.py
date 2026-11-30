@@ -4,13 +4,20 @@ import os
 import subprocess
 
 from mediaconverter.formats import LOSSLESS_FORMATS, VIDEO_CONTAINERS
-from mediaconverter.paths import FFMPEG_DIR
+from mediaconverter import paths
+
+
+def ffmpeg_tool(name):
+    """Full path to ffmpeg.exe or ffprobe.exe. Raises ValueError with instructions if FFmpeg is missing."""
+    if not paths.FFMPEG_DIR:
+        raise ValueError(paths.FFMPEG_MISSING)
+    return f"{paths.FFMPEG_DIR}/{name}.exe"
 
 
 def probe_media(path):
     """Duration and which kinds of tracks a local file has, using ffprobe."""
     result = subprocess.run(
-        [f"{FFMPEG_DIR}/ffprobe.exe", "-v", "error", "-show_entries",
+        [ffmpeg_tool("ffprobe"), "-v", "error", "-show_entries",
          "format=duration:stream=codec_type:stream_disposition=attached_pic", "-of", "json", path],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         creationflags=subprocess.CREATE_NO_WINDOW)
@@ -87,7 +94,7 @@ class FileConverter:
         base = os.path.splitext(os.path.basename(path))[0]
         self.target = unique_path(folder_path, base, output_format.lower())
         self.process = subprocess.Popen(
-            [f"{FFMPEG_DIR}/ffmpeg.exe", "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+            [ffmpeg_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
              "-i", path, *args, "-progress", "pipe:1", "-nostats", self.target],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW)
