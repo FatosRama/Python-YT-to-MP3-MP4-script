@@ -164,6 +164,32 @@ def draw_gradient(canvas, width, height, stops):
         canvas.create_line(x, 0, x, height, fill=color)
 
 
+def is_link(text):
+    """Whether the YouTube box holds a link to download, rather than words to search for."""
+    return bool(re.match(r"(https?://|www\.)", text, re.I)) or "youtube.com/" in text or "youtu.be/" in text
+
+
+def shorten(text, limit):
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def format_duration(seconds):
+    if not seconds:
+        return ""
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def format_views(count):
+    if count is None:
+        return ""
+    for limit, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if count >= limit:
+            return f"{count / limit:.1f}".rstrip("0").rstrip(".") + f"{suffix} views"
+    return f"{count} views"
+
+
 def parse_time(text):
     """Turn "80", "1:20", "1:02:03" or "1:20.5" into seconds. Empty text gives None."""
     text = text.strip()
@@ -881,6 +907,211 @@ class ConverterTab(BaseTab):
 
 
 class YouTubeTab(ConverterTab):
+    """YouTube's box takes a link to download, or words to search YouTube with. Results replace the options
+    card until the user switches back."""
+
+    url_label = "URL OR SEARCH"
+    subtitle = "Paste a link or search YouTube, pick a format, and hit download."
+    page_size = 10
+
+    def __init__(self, master, platform, theme):
+        # Search state lives outside the widgets, so it survives switching between light and dark mode
+        self.query = ""
+        self.results = []
+        self.selected_id = None
+        self.showing_results = False
+        super().__init__(master, platform, theme)
+
+    def build(self):
+        super().build()
+        # What the box holds decides what the big button does: download a link, or search for words
+        self.url_text = tk.StringVar(self)
+        self.url_entry.config(textvariable=self.url_text)
+        self.trace(self.url_text, self.update_action_text)
+        self.view_button = self.make_button(self.card_header, "", self.toggle_card_view,
+                                            font=(FONT, 9, "bold"), width=0, padx=8)
+        self.build_results_view()
+        self.show_card_view(self.showing_results)
+
+    def build_results_view(self):
+        t = self.theme
+        self.results_view = tk.Frame(self.options_view.master, bg=t.surface)
+        self.query_label = tk.Label(self.results_view, bg=t.surface, fg=t.muted, font=(FONT, 9), anchor="w")
+        self.query_label.pack(fill="x", pady=(0, 8))
+
+        # A scrollable list: a canvas holding a frame of result rows, with a themed scrollbar
+        scroll_style = "YouTube.Vertical.TScrollbar"
+        ttk.Style(self).configure(scroll_style, troughcolor=t.surface, background=t.surface_hover,
+                                  bordercolor=t.surface, lightcolor=t.surface_hover, darkcolor=t.surface_hover,
+                                  arrowcolor=t.muted, gripcount=0)
+        scrollbar = ttk.Scrollbar(self.results_view, orient="vertical", style=scroll_style)
+        scrollbar.pack(side="right", fill="y")
+        self.results_canvas = tk.Canvas(self.results_view, bg=t.surface, highlightthickness=0, bd=0,
+                                        yscrollcommand=scrollbar.set)
+        self.results_canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.config(command=self.results_canvas.yview)
+        self.results_list = tk.Frame(self.results_canvas, bg=t.surface)
+        window = self.results_canvas.create_window(0, 0, window=self.results_list, anchor="nw")
+        self.results_list.bind("<Configure>", lambda e: self.results_canvas.config(
+            scrollregion=self.results_canvas.bbox("all")))
+        self.results_canvas.bind("<Configure>", lambda e: self.results_canvas.itemconfig(window, width=e.width))
+        self.bind_wheel(self.results_canvas)
+        self.show_results()
+
+    def bind_wheel(self, widget):
+        # Every widget in the list scrolls it, since the rows cover the canvas underneath them
+        widget.bind("<MouseWheel>", lambda e: self.results_canvas.yview_scroll(-e.delta // 120, "units"))
+
+    def show_results(self, keep_position=False):
+        position = self.results_canvas.yview()[0]
+        for child in self.results_list.winfo_children():
+            child.destroy()
+        self.result_rows = {}
+        for video in self.results:
+            self.add_result_row(video)
+        if self.results:
+            more = self.make_button(self.results_list, "Load more results", self.load_more, width=0, pady=6)
+            more.pack(fill="x", pady=(4, 2))
+            self.bind_wheel(more)
+        self.query_label.config(text=f"for “{shorten(self.query, 34)}”")
+        self.paint_rows()
+        self.results_canvas.update_idletasks()
+        self.results_canvas.yview_moveto(position if keep_position else 0)
+
+    def add_result_row(self, video):
+        t = self.theme
+        row = tk.Frame(self.results_list, bg=t.surface, cursor="hand2")
+        row.pack(fill="x", pady=(0, 4))
+        marker = tk.Frame(row, width=3)
+        marker.pack(side="left", fill="y")
+        details = tk.Frame(row, bg=t.surface)
+        details.pack(side="left", fill="x", expand=True, padx=(8, 4), pady=6)
+        title = tk.Label(details, text=shorten(video.get("title") or "Untitled", 70), bg=t.surface, fg=t.text,
+                         font=(FONT, 9, "bold"), justify="left", anchor="w", wraplength=self.title_width())
+        title.pack(fill="x")
+        live = video.get("live_status") == "is_live"
+        facts = [video.get("channel") or video.get("uploader") or "",
+                 "● LIVE" if live else format_duration(video.get("duration")), format_views(video.get("view_count"))]
+        meta = tk.Label(details, text="  ·  ".join(f for f in facts if f), bg=t.surface,
+                        fg=t.error if live else t.muted, font=(FONT, 8), justify="left", anchor="w",
+                        wraplength=self.title_width())
+        meta.pack(fill="x")
+
+        widgets = [row, marker, details, title, meta]
+        for widget in widgets:
+            widget.bind("<Button-1>", lambda e, v=video["id"]: self.select_result(v))
+            widget.bind("<Double-Button-1>", lambda e, v=video["id"]: self.select_result(v, download=True))
+            widget.bind("<Enter>", lambda e, v=video["id"]: self.paint_rows(hover=v))
+            widget.bind("<Leave>", lambda e: self.paint_rows())
+            self.bind_wheel(widget)
+        self.result_rows[video["id"]] = widgets
+        return row
+
+    def title_width(self):
+        return 225
+
+    def paint_rows(self, hover=None):
+        t = self.theme
+        for video_id, (row, marker, *rest) in self.result_rows.items():
+            selected = video_id == self.selected_id
+            bg = t.surface_hover if selected or video_id == hover else t.surface
+            for widget in (row, *rest):
+                widget.config(bg=bg)
+            marker.config(bg=t.accent if selected else bg)
+
+    def show_card_view(self, results):
+        """Show the search results in the card, or the options."""
+        self.showing_results = results and bool(self.results)
+        if self.showing_results:
+            self.options_view.pack_forget()
+            self.results_view.pack(fill="both", expand=True)
+            self.card_title.config(text="Results")
+            self.view_button.config(text="⚙  Options")
+        else:
+            self.results_view.pack_forget()
+            self.options_view.pack(fill="both", expand=True)
+            self.card_title.config(text="Options")
+            self.view_button.config(text="☰  Results")
+        # The switch button only matters once there are results to go back to
+        if self.results:
+            self.view_button.pack(side="right")
+        else:
+            self.view_button.pack_forget()
+
+    def toggle_card_view(self):
+        self.show_card_view(not self.showing_results)
+
+    def update_action_text(self):
+        text = self.url_text.get().strip()
+        self.action_text = "Search" if text and not is_link(text) else "Download"
+        if not self.running:
+            self.action_button.config(text=self.action_text)
+
+    # ---------- Searching ----------
+
+    def start(self):
+        if self.running:
+            return
+        text = self.url_entry.get().strip()
+        if not text:
+            self.set_status("Type a YouTube link, or words to search for.", "error")
+            self.url_entry.focus_set()
+            return
+        if not is_link(text):
+            self.search(text)
+            return
+        chosen = next((v for v in self.results if v["id"] == self.selected_id and v["id"] in text), None)
+        if chosen and chosen.get("live_status") == "is_live":
+            self.set_status("That's a live stream, so it can only be downloaded after it ends.", "warning")
+            return
+        super().start()
+
+    def select_result(self, video_id, download=False):
+        self.selected_id = video_id
+        self.paint_rows()
+        self.url_text.set(f"https://www.youtube.com/watch?v={video_id}")
+        if download:
+            self.start()
+
+    def search(self, query, count=None):
+        self.set_running(True, "Searching…")
+        self.start_busy(f"Searching YouTube for “{shorten(query, 40)}”…")
+        threading.Thread(target=self.run_search, args=(query, count or self.page_size), daemon=True).start()
+
+    def load_more(self):
+        if not self.running:
+            self.search(self.query, len(self.results) + self.page_size)
+
+    def run_search(self, query, count):
+        # extract_flat lists the results without loading every video's details, which keeps it quick
+        ydl_opts = {'quiet': True, 'skip_download': True, 'extract_flat': 'in_playlist', 'logger': ErrorLog(),
+                    'socket_timeout': 15, 'js_runtimes': {'deno': {}, 'node': {}}}
+        try:
+            with YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(f"ytsearch{count}:{query}", download=False)
+            videos = [entry for entry in info.get("entries") or [] if entry.get("id")]
+        except Exception as e:
+            self.after(0, self.search_finished, query, None, str(e))
+            return
+        self.after(0, self.search_finished, query, videos, None)
+
+    def search_finished(self, query, videos, error):
+        self.set_running(False)
+        if error is not None:
+            self.set_status("✕  Couldn't search YouTube. Check your internet connection and try again.", "error")
+            return
+        if not videos:
+            self.set_status(f"No results for “{shorten(query, 40)}”.", "warning")
+            return
+        more_of_same = query == self.query
+        if not more_of_same:
+            self.selected_id = None
+        self.query = query
+        self.results = list({video["id"]: video for video in videos}.values())  # Drop duplicates
+        self.show_card_view(True)
+        self.show_results(keep_position=more_of_same)
+        self.set_status(f"{len(self.results)} results. Click one to choose it, or double-click to download it.")
+
     def build_title(self, body, title):
         # Like YouTube's logo: a white play symbol on a red badge, next to near-black text
         t = self.theme
