@@ -356,8 +356,12 @@ class BaseTab(tk.Frame):
         card.pack_propagate(False)
         inner = tk.Frame(card, bg=t.surface)
         inner.pack(fill="both", expand=True, padx=20, pady=18)
-        tk.Label(inner, text=card_title, bg=t.surface, fg=t.text, font=(FONT, 11, "bold")).pack(anchor="w",
-                                                                                               pady=(0, 12))
+        # Header row with the card's title, and room on the right for a button
+        self.card_header = tk.Frame(inner, bg=t.surface)
+        self.card_header.pack(fill="x", pady=(0, 12))
+        self.card_title = tk.Label(self.card_header, text=card_title, bg=t.surface, fg=t.text,
+                                   font=(FONT, 11, "bold"))
+        self.card_title.pack(side="left")
         return left, inner
 
     def build_title(self, body, title):
@@ -518,6 +522,7 @@ class ConverterTab(BaseTab):
     """One converter page: format, link, save folder and download button, with an options card beside them."""
 
     url_label = "URL"
+    subtitle = "Paste a link, pick a format, and hit download."
     supports_playlists = True
     file_name = '%(title)s'  # yt-dlp output template, without the folder or extension
 
@@ -541,8 +546,7 @@ class ConverterTab(BaseTab):
 
     def build(self):
         t = self.theme
-        left, card = self.build_layout(f"{self.platform} to MP3/MP4 Converter",
-                                       "Paste a link, pick a format, and hit download.", "Options")
+        left, card = self.build_layout(f"{self.platform} to MP3/MP4 Converter", self.subtitle, "Options")
 
         # Audio/video toggle
         self.section_label(left, "FORMAT")
@@ -568,7 +572,10 @@ class ConverterTab(BaseTab):
         self.build_action_button(left, "Download")
         self.build_status(left)
 
-        self.build_options(card)
+        # The options live in their own view, so a tab can swap it for something else (like search results)
+        self.options_view = tk.Frame(card, bg=t.surface)
+        self.options_view.pack(fill="both", expand=True)
+        self.build_options(self.options_view)
         self.select_media(self.media.get())
 
     def build_extra_options(self, grid):
