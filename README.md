@@ -4,6 +4,8 @@ This is a simple desktop app that helps you download YouTube, Instagram and TikT
 
 Instead of dealing with command-line tools, you just open the app, pick YouTube, Instagram or TikTok in the sidebar, paste a link, choose `MP3` for audio or `MP4` for video, pick where to save it, and click download. Each tab is styled in its site's own colors: YouTube red, Instagram pink and TikTok black.
 
+Use the **☾ Dark / ☀ Light** button in the title bar to switch every tab between light and dark mode. The app starts in your Windows app mode and remembers your choice after that.
+
 The goal of this project is to keep things quick and beginner-friendly: a clean interface, minimal steps, and no extra technical setup during normal use.
 
 ## Supported sites
